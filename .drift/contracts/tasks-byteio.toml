@@ -1,0 +1,125 @@
+drift = "0.3"
+id = "tasks-byteio"
+intent = "Verify native-first vlib/io partial read/write loops (read_exact_ctx, write_all_ctx), explicit EOF vs error separation, cancelable copy_bounded_ctx, max_line_bytes-bounded LineReader, ByteWriter flush, zero-value uninitialized rejection, and thread-safe BytePipe in tasks.byteio."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.byteio"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["byteio/**"]
+
+[cases.read-exact-across-partial-chunks]
+at = ["unit"]
+writes = []
+when.operation = "read_exact_partial"
+when.text_arg = "abcdefghij"
+when.int_arg = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 10
+then.text_output = "abcdefghij"
+
+[cases.read-exact-short-stream-unexpected-eof]
+at = ["unit"]
+writes = []
+when.operation = "read_exact_short"
+when.text_arg = "abc"
+when.int_limit = 6
+then.ok = false
+then.error_code = "30306"
+then.category = "corrupt"
+
+[cases.write-all-across-partial-writes]
+at = ["unit"]
+writes = []
+when.operation = "write_all_partial"
+when.text_arg = "hello-world"
+when.int_arg = 2
+then.ok = true
+then.error_code = ""
+then.int_output = 11
+then.text_output = "hello-world"
+
+[cases.write-all-zero-progress-rejected]
+at = ["unit"]
+writes = []
+when.operation = "write_all_zero_progress"
+when.text_arg = "xyz"
+then.ok = false
+then.error_code = "30307"
+then.category = "internal"
+
+[cases.copy-bounded-exact-and-limit-exceeded]
+at = ["unit"]
+writes = []
+when.operation = "copy_bounded_limit"
+when.text_arg = "0123456789"
+when.int_limit = 5
+when.int_arg = 3
+then.ok = false
+then.error_code = "30308"
+then.category = "limit_exceeded"
+then.int_output = 5
+then.text_output = "01234"
+
+[cases.copy-bounded-unset-limit-rejected]
+at = ["unit"]
+writes = []
+when.operation = "copy_unset_limit"
+when.int_arg = 4
+then.ok = false
+then.error_code = "30301"
+then.category = "invalid_input"
+
+[cases.byte-pipe-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "byte_pipe_uninitialized"
+then.ok = false
+then.error_code = "30302"
+then.category = "invalid_input"
+
+[cases.buffered-reader-lines-and-eof]
+at = ["unit"]
+writes = []
+when.operation = "buffered_read_lines"
+when.text_arg = "alpha\nbeta\ngamma"
+when.int_limit = 16
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.text_output = "alpha|beta|gamma"
+
+[cases.buffered-reader-line-too-long-rejected]
+at = ["unit"]
+writes = []
+when.operation = "buffered_line_too_long"
+when.text_arg = "0123456789\n"
+when.int_limit = 6
+then.ok = false
+then.error_code = "30309"
+then.category = "limit_exceeded"
+
+[cases.byte-pipe-close-write-drain-eof-and-cancel]
+at = ["unit"]
+writes = []
+when.operation = "byte_pipe_lifecycle"
+when.text_arg = "pipe-data"
+when.int_limit = 16
+then.ok = true
+then.error_code = ""
+then.text_output = "pipe-data"
+then.bool_output = true
+then.bool_secondary = true
+
+[approval]
+behavior_ref = "dr2b:de632e0b4a77"
+assurance_ref = "dr2a:c63da35e57d4"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:18Z

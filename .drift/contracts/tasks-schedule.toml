@@ -1,0 +1,124 @@
+drift = "0.3"
+id = "tasks-schedule"
+intent = "Verify monotonic timing-wheel Scheduler, multi-round delays, periodic OverrunPolicy (fixed_delay, fixed_rate_coalesce, fixed_rate_catchup), generational JobId CancelOutcome, and strict 5-field civil cron Schedule with explicit TimezoneSpec and DstPolicy in tasks.schedule."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.schedule"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["schedule/**"]
+
+[cases.scheduler-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_zero_uninitialized"
+then.ok = false
+then.error_code = "30602"
+then.category = "invalid_input"
+
+[cases.scheduler-after-multi-round-deterministic-order]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_after_order"
+when.int_limit = 8
+when.samples = [50, 10, 120, 10]
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.items = [2, 4, 1, 3]
+
+[cases.scheduler-cancel-outcomes-and-mismatch]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_cancel_outcomes"
+when.int_input = 20
+then.ok = false
+then.error_code = "30608"
+then.category = "conflict"
+then.text_output = "canceled,already_canceled,already_fired"
+
+[cases.scheduler-every-fixed-delay-and-coalesce]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_overrun_coalesce"
+when.int_input = 10
+when.int_arg = 55
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 4
+
+[cases.scheduler-every-fixed-rate-catchup-bounded]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_overrun_catchup"
+when.int_input = 10
+when.int_arg = 55
+when.int_limit = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.int_secondary = 2
+
+[cases.scheduler-after-overflow-and-limit-rejected]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_overflow_and_limit"
+when.int_limit = 1
+then.ok = false
+then.error_code = "30609"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.cron-parse-and-next-utc-leap-year]
+at = ["unit"]
+writes = []
+when.operation = "cron_leap_year"
+when.text_arg = "30 14 29 2 *"
+when.text_extra = "2024-02-28T23:59:00Z"
+then.ok = true
+then.error_code = ""
+then.text_output = "2024-02-29T14:30:00Z"
+
+[cases.cron-dst-spring-forward-skip-and-shift]
+at = ["unit"]
+writes = []
+when.operation = "cron_dst_spring"
+when.text_arg = "30 2 29 3 *"
+when.text_extra = "2026-03-29T00:30:00+01:00"
+then.ok = true
+then.error_code = ""
+then.text_output = "2026-03-29T03:30:00+02:00"
+then.bool_output = true
+
+[cases.cron-invalid-syntax-and-unset-dst-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cron_invalid"
+when.text_arg = "99 * * * *"
+then.ok = false
+then.error_code = "30610"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.cron-impossible-date-no-next-run]
+at = ["unit"]
+writes = []
+when.operation = "cron_impossible_date"
+when.text_arg = "0 0 30 2 *"
+when.text_extra = "2026-01-01T00:00:00Z"
+then.ok = false
+then.error_code = "30612"
+then.category = "not_found"
+
+[approval]
+behavior_ref = "dr2b:91668196d61e"
+assurance_ref = "dr2a:a42d034a7dfd"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:18Z

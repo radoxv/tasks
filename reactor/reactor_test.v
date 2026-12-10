@@ -1,0 +1,763 @@
+module reactor
+
+import base.clock as bclock
+import base.context as bctx
+import base.errors
+import sync
+import time
+
+$if linux {
+	fn C.pipe(fds &i32) int
+}
+
+fn dummy_comp_ok(user_data voidptr, buf &u8, len int) !int {
+	_ = user_data
+	if buf != unsafe { nil } && len > 0 {
+		unsafe {
+			mut p := &u8(buf)
+			p[0] = 42
+		}
+	}
+	return len
+}
+
+fn dummy_comp_fail(user_data voidptr, buf &u8, len int) !int {
+	_ = user_data
+	_ = buf
+	_ = len
+	return errors.new_literal(99001, .unavailable, 'simulated io failure')
+}
+
+fn test_reactor_config_validation() {
+	sys_clk := bctx.system_monotonic_source()
+	if _ := new_reactor(ReactorConfig{
+		max_registrations: 0
+		max_timers:        1
+		max_completions:   1
+		poll_step:         time.millisecond
+		clock:             sys_clk
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        0
+		max_completions:   1
+		poll_step:         time.millisecond
+		clock:             sys_clk
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        1
+		max_completions:   0
+		poll_step:         time.millisecond
+		clock:             sys_clk
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        1
+		max_completions:   1
+		poll_step:         0
+		clock:             sys_clk
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        1
+		max_completions:   1
+		poll_step:         time.millisecond
+		clock:             bctx.MonotonicClockRef{}
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+}
+
+fn test_reactor_zero_value_uninitialized_rejected() {
+	mut r := Reactor{}
+	assert r.is_closed()
+	if _ := r.after(10, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		assert errors.category_of(err) == .invalid_input
+		errors.destroy_error(err)
+	}
+	if _ := r.wake() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	mut ctx := bctx.background()
+	mut out := []Event{len: 1}
+	defer {
+		unsafe { out.free() }
+	}
+	if _ := r.wait_into(mut ctx, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	r.destroy()
+}
+
+fn test_reactor_capabilities() {
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 4
+		max_timers:        4
+		max_completions:   4
+		poll_step:         time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+	caps := r.capabilities()
+	$if linux {
+		assert caps.backend == .epoll
+		assert caps.native_fd_readiness
+		assert caps.native_wakeup_fd
+		assert !caps.native_io_uring
+	} $else {
+		assert caps.backend == .portable
+		assert !caps.native_fd_readiness
+		assert !caps.native_wakeup_fd
+		assert !caps.native_io_uring
+	}
+}
+
+fn make_manual_clock(mono_ns u64) bclock.ManualClock {
+	wall := bclock.new_timestamp(0, 0, 0, .utc_z, 0, .manual) or { panic(err) }
+	return bclock.new_manual_clock(wall, mono_ns) or { panic(err) }
+}
+
+fn test_reactor_monotonic_timers_fire_in_due_order() {
+	mut mc := make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source() or { panic(err) }
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 4
+		max_timers:        8
+		max_completions:   4
+		poll_step:         time.millisecond
+		clock:             src
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+	h1 := r.after(30, 1) or { panic(err) }
+	h2 := r.after(10, 2) or { panic(err) }
+	h3 := r.after(20, 3) or { panic(err) }
+	assert h1.is_valid() && h2.is_valid() && h3.is_valid()
+	assert h1.token() == 1 && h2.token() == 2 && h3.token() == 3
+
+	mc.advance(35) or { panic(err) }
+	mut ctx := bctx.background_with_clock(src) or { panic(err) }
+	mut out := []Event{len: 4}
+	defer {
+		unsafe { out.free() }
+	}
+	n := r.wait_into(mut ctx, mut out) or { panic(err) }
+	assert n == 3
+	assert out[0].kind == .timer && out[0].token == 2
+	assert out[1].kind == .timer && out[1].token == 3
+	assert out[2].kind == .timer && out[2].token == 1
+}
+
+fn test_reactor_timer_unaffected_by_wall_clock_jump() {
+	mut mc := make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source() or { panic(err) }
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        4
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             src
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+	_ := r.after(50, 42) or { panic(err) }
+	jump_ts := bclock.new_timestamp(9_999_999, 0, 0, .utc_z, 0, .manual) or { panic(err) }
+	mc.set_wall(jump_ts) or { panic(err) }
+	mc.advance(20) or { panic(err) }
+
+	mut root := bctx.background_with_clock(src) or { panic(err) }
+	mut sub, mut cancel := bctx.with_timeout_bounded(mut root, 1 * time.nanosecond, 2, 2) or {
+		panic(err)
+	}
+	defer {
+		cancel.close()
+		sub.destroy()
+	}
+	mc.advance(2) or { panic(err) }
+	mut out := []Event{len: 2}
+	defer {
+		unsafe { out.free() }
+	}
+	if _ := r.wait_into(mut sub, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_deadline_exceeded
+		errors.destroy_error(err)
+	}
+
+	mc.advance(30) or { panic(err) }
+	n := r.wait_into(mut root, mut out) or { panic(err) }
+	assert n == 1
+	assert out[0].kind == .timer && out[0].token == 42
+}
+
+fn test_reactor_cancel_timer_and_stale_handle() {
+	mut mc_box := &bclock.ManualClock{}
+	mc_tmp := make_manual_clock(0)
+	unsafe {
+		*mc_box = mc_tmp
+	}
+	src := mc_box.monotonic_source() or { panic(err) }
+	mut r_box := &Reactor{}
+	r_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        1
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             src
+	}) or {
+		unsafe { free(r_box) }
+		panic(err)
+	}
+	unsafe {
+		*r_box = r_tmp
+	}
+	mut r2_box := &Reactor{}
+	r2_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        1
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             src
+	}) or {
+		unsafe { free(r2_box) }
+		panic(err)
+	}
+	unsafe {
+		*r2_box = r2_tmp
+	}
+
+	h1 := r_box.after(25, 1) or { panic(err) }
+	if _ := r2_box.cancel_timer(h1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_store_mismatch
+		assert errors.category_of(err) == .conflict
+		errors.destroy_error(err)
+	}
+	c1 := r_box.cancel_timer(h1) or { panic(err) }
+	assert c1 == true
+	c2 := r_box.cancel_timer(h1) or { panic(err) }
+	assert c2 == false
+
+	h2 := r_box.after(50, 2) or { panic(err) }
+	assert h2.is_valid()
+	if _ := r_box.cancel_timer(h1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_stale_handle
+		assert errors.category_of(err) == .conflict
+		errors.destroy_error(err)
+	}
+	r2_box.destroy()
+	r_box.destroy()
+	unsafe {
+		free(r2_box)
+		free(r_box)
+	}
+	mc_box.destroy()
+	unsafe { free(mc_box) }
+}
+
+fn wake_worker(r &Reactor) {
+	time.sleep(2 * time.millisecond)
+	r.wake() or { errors.destroy_error(err) }
+}
+
+fn test_reactor_cross_thread_wake() {
+	mut r_box := &Reactor{}
+	r_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         5 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or {
+		unsafe { free(r_box) }
+		panic(err)
+	}
+	unsafe {
+		*r_box = r_tmp
+	}
+	mut root := bctx.background()
+	mut sub, mut cancel := bctx.with_timeout_bounded(mut root, 2 * time.second, 2, 2) or {
+		panic(err)
+	}
+	t := spawn wake_worker(r_box)
+	mut out := []Event{len: 2}
+	n := r_box.wait_into(mut sub, mut out) or { panic(err) }
+	t.wait()
+	assert n == 1
+	assert out[0].kind == .wake
+	unsafe { out.free() }
+	cancel.close()
+	sub.destroy()
+	r_box.destroy()
+	unsafe { free(r_box) }
+}
+
+fn test_reactor_clock_domain_mismatch_and_validation() {
+	mut mc := make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source() or { panic(err) }
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             src
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+	mut sys_ctx := bctx.background()
+	mut out := []Event{len: 2}
+	defer {
+		unsafe { out.free() }
+	}
+	if _ := r.wait_into(mut sys_ctx, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_clock_domain_mismatch
+		assert errors.category_of(err) == .invalid_input
+		errors.destroy_error(err)
+	}
+
+	mut empty := []Event{}
+	mut man_ctx := bctx.background_with_clock(src) or { panic(err) }
+	if _ := r.wait_into(mut man_ctx, mut empty) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_buffer_too_small
+		errors.destroy_error(err)
+	}
+	mut uninit_ctx := bctx.Context{}
+	if _ := r.wait_into(mut uninit_ctx, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_context
+		errors.destroy_error(err)
+	}
+}
+
+fn test_reactor_completion_submit_cancel_and_deliver() {
+	mut r_box := &Reactor{}
+	r_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or {
+		unsafe { free(r_box) }
+		panic(err)
+	}
+	unsafe {
+		*r_box = r_tmp
+	}
+	mut buf := []u8{len: 16}
+	buf_ptr := unsafe { &buf[0] }
+	h1 := r_box.try_submit(CompletionOp{
+		token:   77
+		buf_ptr: buf_ptr
+		buf_len: 16
+		work:    dummy_comp_ok
+	}) or { panic(err) }
+	assert h1.is_valid()
+	assert h1.id() == 1
+	assert h1.token() == 77
+
+	h2 := r_box.try_submit(CompletionOp{
+		token: 88
+		work:  dummy_comp_fail
+	}) or { panic(err) }
+	assert h2.id() == 2
+	cc1 := r_box.cancel_completion(h2) or { panic(err) }
+	assert cc1 == true
+	cc2 := r_box.cancel_completion(h2) or { panic(err) }
+	assert cc2 == false
+
+	h3 := r_box.try_submit(CompletionOp{
+		token: 99
+		work:  dummy_comp_fail
+	}) or { panic(err) }
+	assert h3.id() == 3
+
+	mut ctx_box := &bctx.Context{}
+	unsafe {
+		*ctx_box = bctx.background()
+	}
+	mut out := []Event{len: 4}
+	n := r_box.wait_into(mut ctx_box, mut out) or { panic(err) }
+	assert n == 2
+	assert out[0].kind == .completion
+	assert out[0].completion_id == h1.id()
+	assert out[0].token == 77
+	assert out[0].completion_bytes == 16
+	assert out[0].completion_error_code == 0
+	assert buf[0] == 42
+
+	assert out[1].kind == .completion
+	assert out[1].completion_id == h3.id()
+	assert out[1].token == 99
+	assert out[1].completion_error_code == 99001
+	unsafe {
+		buf.free()
+		out.free()
+		free(ctx_box)
+	}
+	r_box.destroy()
+	unsafe { free(r_box) }
+}
+
+fn test_reactor_close_and_overflow() {
+	mut mc := make_manual_clock(max_u64 - 5)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source() or { panic(err) }
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             src
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+	if _ := r.after(10, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_overflow
+		errors.destroy_error(err)
+	}
+
+	r.close()
+	assert r.is_closed()
+	if _ := r.after(1, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_closed
+		assert errors.category_of(err) == .closed
+		errors.destroy_error(err)
+	}
+	if _ := r.wake() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_closed
+		errors.destroy_error(err)
+	}
+}
+
+fn busy_wait_worker(r_ptr &Reactor, sem_ptr &sync.Semaphore, err_code &int) {
+	mut r := unsafe { &Reactor(r_ptr) }
+	mut sem := unsafe { &sync.Semaphore(sem_ptr) }
+	mut ctx := bctx.background()
+	mut out := []Event{len: 2}
+	sem.post()
+	_ := r.wait_into(mut ctx, mut out) or {
+		unsafe {
+			mut ec := &int(err_code)
+			*ec = errors.code_of(err)
+		}
+		errors.destroy_error(err)
+		unsafe { out.free() }
+		return
+	}
+	unsafe { out.free() }
+}
+
+fn test_reactor_busy_concurrent_wait_into() {
+	mut r_box := &Reactor{}
+	r_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         5 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or {
+		unsafe { free(r_box) }
+		panic(err)
+	}
+	unsafe {
+		*r_box = r_tmp
+	}
+	mut sem := sync.new_semaphore()
+	mut err_arr := []int{len: 1}
+	t := spawn busy_wait_worker(r_box, sem, unsafe { &err_arr[0] })
+	sem.wait()
+	time.sleep(5 * time.millisecond)
+	mut ctx := bctx.background()
+	mut out := []Event{len: 2}
+	if _ := r_box.wait_into(mut ctx, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_busy
+		errors.destroy_error(err)
+	}
+	r_box.wake() or { panic(err) }
+	t.wait()
+	assert err_arr[0] == 0
+	unsafe {
+		err_arr.free()
+		out.free()
+	}
+	sem.destroy()
+	unsafe { free(sem) }
+	r_box.destroy()
+	unsafe { free(r_box) }
+}
+
+fn test_reactor_linux_pipe_readiness_and_stale_filter() {
+	$if linux {
+		mut fds := [2]i32{}
+		assert C.pipe(&fds[0]) == 0
+		rfd := int(fds[0])
+		wfd := int(fds[1])
+		defer {
+			C.close(rfd)
+			C.close(wfd)
+		}
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 2
+			max_timers:        2
+			max_completions:   2
+			poll_step:         5 * time.millisecond
+			clock:             bctx.system_monotonic_source()
+		}) or { panic(err) }
+		defer {
+			r.destroy()
+		}
+		mut reg := r.register_fd(rfd, Interest{ readable: true }, 123) or { panic(err) }
+		assert reg.is_valid()
+		assert reg.fd() == rfd
+		assert reg.token() == 123
+
+		byte_val := u8(7)
+		assert C.write(wfd, &byte_val, 1) == 1
+		mut ctx := bctx.background()
+		mut out := []Event{len: 4}
+		defer {
+			unsafe { out.free() }
+		}
+		n := r.wait_into(mut ctx, mut out) or { panic(err) }
+		assert n == 1
+		assert out[0].kind == .readiness
+		assert out[0].token == 123
+		assert out[0].readable
+
+		r.modify_fd(reg, Interest{ readable: true, writable: false }) or { panic(err) }
+		r.deregister(mut reg) or { panic(err) }
+		assert !reg.is_valid()
+
+		// Write byte after deregister; short-deadline wait must time out with no stale readiness.
+		assert C.write(wfd, &byte_val, 1) == 1
+		mut root := bctx.background()
+		mut sub, mut cancel := bctx.with_timeout_bounded(mut root, 10 * time.millisecond, 2, 2) or {
+			panic(err)
+		}
+		if _ := r.wait_into(mut sub, mut out) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_deadline_exceeded
+			errors.destroy_error(err)
+		}
+		cancel.close()
+		sub.destroy()
+
+		// Re-register and close_registration idempotently
+		mut reg2 := r.register_fd(rfd, Interest{ readable: true }, 456) or { panic(err) }
+		r.close_registration(mut reg2)
+		r.close_registration(mut reg2)
+		assert !reg2.is_valid()
+	}
+}
+
+fn plain_err_comp(_ voidptr, _ &u8, _ int) !int {
+	return error('plain')
+}
+
+fn cancel_after_delay_worker(cancel_ptr &bctx.Cancel) {
+	time.sleep(5 * time.millisecond)
+	mut c := unsafe { &bctx.Cancel(cancel_ptr) }
+	c.cancel()
+}
+
+fn close_after_delay_worker(r_ptr &Reactor) {
+	time.sleep(5 * time.millisecond)
+	mut r := unsafe { &Reactor(r_ptr) }
+	r.close()
+}
+
+fn test_reactor_mid_wait_cancel_and_close_no_spurious_wake() {
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         50 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or { panic(err) }
+	mut root := bctx.background()
+	mut sub, mut cancel := bctx.with_cancel_bounded(mut root, 2, 2) or { panic(err) }
+	mut cancel_box := &bctx.Cancel{}
+	unsafe {
+		*cancel_box = cancel
+	}
+	mut out := []Event{len: 2}
+	t1 := spawn cancel_after_delay_worker(cancel_box)
+	if _ := r.wait_into(mut sub, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_canceled
+		errors.destroy_error(err)
+	}
+	t1.wait()
+
+	// Pre-canceled context returns err_canceled immediately.
+	if _ := r.wait_into(mut sub, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_canceled
+		errors.destroy_error(err)
+	}
+
+	// Mid-wait close returns err_closed (not spurious .wake).
+	mut bg := bctx.background()
+	mut r2_box := &Reactor{}
+	r2_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        2
+		max_completions:   2
+		poll_step:         50 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or {
+		unsafe { free(r2_box) }
+		panic(err)
+	}
+	unsafe {
+		*r2_box = r2_tmp
+	}
+	t2 := spawn close_after_delay_worker(r2_box)
+	if _ := r2_box.wait_into(mut bg, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_closed
+		errors.destroy_error(err)
+	}
+	t2.wait()
+	unsafe { out.free() }
+	cancel_box.close()
+	unsafe { free(cancel_box) }
+	sub.destroy()
+	r.destroy()
+	r2_box.destroy()
+	unsafe { free(r2_box) }
+}
+
+fn test_reactor_timer_bounds_and_plain_completion_error() {
+	mut mc := make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source() or { panic(err) }
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        3
+		max_completions:   2
+		poll_step:         time.millisecond
+		clock:             src
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+	_ = r.after(10, 1) or { panic(err) }
+	_ = r.after(10, 2) or { panic(err) }
+	_ = r.after(10, 3) or { panic(err) }
+	if _ := r.after(10, 4) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// Exact due boundary: 9 -> none, 10 -> [1, 2, 3] tie-break order.
+	mut root := bctx.background_with_clock(src) or { panic(err) }
+	mut tctx, mut tcancel := bctx.with_timeout_bounded(mut root, 9 * time.nanosecond, 2, 2) or {
+		panic(err)
+	}
+	mc.advance(9) or { panic(err) }
+	mut out := []Event{len: 4}
+	defer {
+		unsafe { out.free() }
+	}
+	if _ := r.wait_into(mut tctx, mut out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_deadline_exceeded
+		errors.destroy_error(err)
+	}
+	tcancel.close()
+	tctx.destroy()
+
+	mc.advance(1) or { panic(err) } // clock is now 10
+	n := r.wait_into(mut root, mut out) or { panic(err) }
+	assert n == 3
+	assert out[0].token == 1 && out[1].token == 2 && out[2].token == 3
+
+	// Plain error('plain') completion must set error_flag == true and non-zero completion_error_code.
+	_ = r.try_submit(CompletionOp{
+		token: 55
+		work:  plain_err_comp
+	}) or { panic(err) }
+	n2 := r.wait_into(mut root, mut out) or { panic(err) }
+	assert n2 == 1
+	assert out[0].kind == .completion
+	assert out[0].error_flag == true
+	assert out[0].completion_error_code != 0
+}

@@ -1,0 +1,126 @@
+drift = "0.3"
+id = "tasks-core"
+intent = "Verify structured Scope cancellation/deadline clamping, single-value Task[T] wait/cancel/single-consumption/teardown, and bounded TaskGroup concurrency, fail_fast, collect_all, and fail-closed zero-value semantics in root module tasks."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["tasks.v", "tasks_test.v", "tasks_laws_test.v"]
+
+[cases.scope-parent-cancel-propagates-to-child]
+at = ["unit"]
+writes = []
+when.operation = "scope_cancel_propagate"
+when.int_limit = 4
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+then.int_output = 30004
+
+[cases.scope-child-deadline-clamped-to-parent]
+at = ["unit"]
+writes = []
+when.operation = "scope_deadline_clamp"
+when.int_input = 100
+when.int_arg = 500
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 100
+
+[cases.scope-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "scope_zero_uninitialized"
+then.ok = false
+then.error_code = "30002"
+then.category = "invalid_input"
+
+[cases.task-spawn-wait-and-single-consumption]
+at = ["unit"]
+writes = []
+when.operation = "task_wait_single_consume"
+when.int_input = 42
+then.ok = false
+then.error_code = "30008"
+then.category = "conflict"
+then.int_output = 42
+
+[cases.task-wait-canceled-context-and-clean-destroy]
+at = ["unit"]
+writes = []
+when.operation = "task_wait_canceled"
+when.int_input = 10
+then.ok = false
+then.error_code = "30004"
+then.category = "canceled"
+then.bool_output = true
+
+[cases.group-bounded-concurrency-and-join-all]
+at = ["unit"]
+writes = []
+when.operation = "group_bounded_join"
+when.int_limit = 6
+when.int_arg = 2
+then.ok = true
+then.error_code = ""
+then.int_output = 6
+then.int_secondary = 6
+then.bool_output = true
+
+[cases.group-fail-fast-cancels-siblings-and-propagates-foreign-code]
+at = ["unit"]
+writes = []
+when.operation = "group_fail_fast"
+when.int_limit = 4
+when.int_input = 91001
+then.ok = false
+then.error_code = "91001"
+then.category = "unavailable"
+then.bool_output = true
+
+[cases.group-collect-all-bounds-errors-and-counts-dropped]
+at = ["unit"]
+writes = []
+when.operation = "group_collect_all"
+when.int_limit = 5
+when.int_arg = 2
+then.ok = false
+then.error_code = "30009"
+then.category = "internal"
+then.int_output = 5
+then.int_secondary = 2
+then.int_tertiary = 3
+
+[cases.group-max-tasks-limit-exceeded-atomic]
+at = ["unit"]
+writes = []
+when.operation = "group_max_tasks"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30006"
+then.category = "limit_exceeded"
+then.int_output = 2
+
+[cases.group-spawn-after-wait-closed-rejected]
+at = ["unit"]
+writes = []
+when.operation = "group_closed"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30003"
+then.category = "closed"
+
+[approval]
+behavior_ref = "dr2b:78dfcf0e7c8e"
+assurance_ref = "dr2a:2155a9e0d98e"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:18Z

@@ -1,0 +1,120 @@
+drift = "0.3"
+id = "tasks-workers"
+intent = "Verify bounded worker Pool lifecycle (new/start/stop/destroy), backpressure, nested-pool deadlock detection, disjoint Partition computation, for_each, order-preserving map_into, and WorkerStats in tasks.workers."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.workers"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["workers/workers.v", "workers/workers_test.v", "workers/workers_laws_test.v"]
+
+[cases.pool-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_zero_uninitialized"
+then.ok = false
+then.error_code = "30102"
+then.category = "invalid_input"
+
+[cases.pool-submit-before-start-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_not_started"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30103"
+then.category = "conflict"
+
+[cases.pool-try-submit-backpressure-and-drain-conservation]
+at = ["unit"]
+writes = []
+when.operation = "pool_drain_conservation"
+when.int_limit = 2
+when.int_arg = 8
+then.ok = true
+then.error_code = ""
+then.int_output = 8
+then.int_secondary = 8
+then.bool_output = true
+
+[cases.pool-stop-cancel-now-rejects-new-submissions]
+at = ["unit"]
+writes = []
+when.operation = "pool_stop_closed"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30105"
+then.category = "closed"
+then.bool_output = true
+
+[cases.pool-stop-unset-mode-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_stop_unset"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30101"
+then.category = "invalid_input"
+
+[cases.pool-nested-submit-deadlock-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_nested_deadlock"
+when.int_limit = 1
+then.ok = false
+then.error_code = "30108"
+then.category = "conflict"
+
+[cases.pool-submit-canceled-context-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_submit_canceled"
+when.int_limit = 1
+then.ok = false
+then.error_code = "30106"
+then.category = "canceled"
+
+[cases.partitions-disjoint-exact-coverage]
+at = ["unit"]
+writes = []
+when.operation = "compute_partitions"
+when.int_input = 10
+when.int_arg = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.items = [0, 3, 6, 9, 10]
+
+[cases.pool-map-into-order-preserving]
+at = ["unit"]
+writes = []
+when.operation = "pool_map_into"
+when.int_limit = 2
+when.int_arg = 2
+when.samples = [3, 1, 4, 1, 5, 9]
+then.ok = true
+then.error_code = ""
+then.items = [6, 2, 8, 2, 10, 18]
+
+[cases.pool-map-into-length-mismatch-atomic]
+at = ["unit"]
+writes = []
+when.operation = "pool_map_mismatch"
+when.samples = [1, 2, 3]
+when.int_input = 2
+then.ok = false
+then.error_code = "30110"
+then.category = "invalid_input"
+then.items = [77, 88]
+
+[approval]
+behavior_ref = "dr2b:fef97b321207"
+assurance_ref = "dr2a:d91360612112"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:19Z

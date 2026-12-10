@@ -1,0 +1,72 @@
+# vlint policy file (fail-closed: no hidden defaults in the CLI binary).
+version = 1
+
+[profile]
+gc_none = true
+v_version = "0.5.3"
+owned_string_slice_ctors = ["os.ls", "os.walk_ext", "os.read_lines"]
+vlib_c_symbols = []
+
+[paths]
+include = [
+	"*.v",
+	"workers/**/*.v",
+	"byteio/**/*.v",
+	"reactor/**/*.v",
+	"actors/**/*.v",
+	"schedule/**/*.v",
+	"resilience/**/*.v",
+	"examples/**/*.v",
+]
+exclude = [".build/**", ".drift/**", ".drift-work/**", ".vendor/**", "tools/**", ".toolchain/**"]
+build_files = ["Makefile"]
+
+[baseline]
+path = ""
+
+[rules]
+VL001 = "error" # unscoped-c-flag
+VL002 = "error" # alloc-in-loop
+VL003 = "error" # append-without-cap
+VL004 = "error" # tos-to-c-call
+VL005 = "error" # c-fn-vlib-collision
+VL006 = "error" # or-block-err-leak
+VL007 = "error" # unchecked-float-cast
+VL008 = "error" # asymmetric-comptime-flag
+VL009 = "error" # unconditional-clone-in-loop
+VL010 = "error" # v-vet-unchecked-stdout
+VL012 = "error" # prod-missing-ffp-contract-off
+VL013 = "error" # bytestr-buffer-leak
+VL014 = "error" # map-keys-in-for
+VL015 = "warn"  # linear-in-growing-slice
+VL016 = "error" # typed-array-free-uaf
+VL017 = "error" # builder-buffer-leak
+VL018 = "warn"  # string-concat-in-loop
+VL019 = "warn"  # map-values-alloc-pred
+VL020 = "error" # loop-defer-hazard
+VL021 = "warn"  # chained-array-alloc
+VL022 = "warn"  # case-conv-in-loop
+VL023 = "warn"  # sorted-copy-in-for
+VL024 = "warn"  # builder-str-anon-leak
+VL025 = "warn"  # string-bytes-alloc-pred
+VL026 = "warn"  # split-or-fields-index
+VL027 = "error" # discarded-owned-range-result
+VL028 = "error" # temporary-string-range-probe
+VL029 = "warn"  # loop-invariant-alloc-call
+VL030 = "warn"  # join-in-sort-comparator
+VL031 = "error" # c-ffi-int-ptr-abi
+VL032 = "error" # push-then-free-uaf
+VL033 = "error" # borrowed-string-slice-free
+VL034 = "error" # elem-free-then-deep-free
+VL035 = "warn"  # double-map-lookup
+VL036 = "warn"  # slice-delete-zero-in-loop
+VL037 = "error" # arrays-copy-into-zero-len-cap
+VL038 = "error" # string-range-prefix-suffix-alloc
+VL039 = "warn"  # runes-alloc-in-loop
+VL040 = "error" # arena-protocol-violation
+VL041 = "error" # arena-payload-after-reset
+VL042 = "error" # direct-array-access-oob
+VL043 = "error" # invalid-const-alignment-api
+VL044 = "error" # owner-free-invalidates-slice-view
+VL045 = "error" # isa-header-or-tu-flag-hazard
+VL046 = "error" # build-fast-math-strict-fp-conflict

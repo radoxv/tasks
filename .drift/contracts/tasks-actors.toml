@@ -1,0 +1,124 @@
+drift = "0.3"
+id = "tasks-actors"
+intent = "Verify self-contained bounded Mailbox[M], single-writer Actor[S, M] FIFO isolation, generational ActorRef[M] stale-ref rejection, and deterministic monotonic-clock Supervisor restart budgets in tasks.actors."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.actors"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["actors/**"]
+
+[cases.mailbox-bounded-fifo-and-full-non-error]
+at = ["unit"]
+writes = []
+when.operation = "mailbox_fifo_full"
+when.int_limit = 2
+when.samples = [10, 20, 30]
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.items = [10, 20]
+
+[cases.mailbox-close-rejects-send-and-drains]
+at = ["unit"]
+writes = []
+when.operation = "mailbox_close_drain"
+when.int_limit = 4
+when.samples = [1, 2, 3]
+then.ok = false
+then.error_code = "30505"
+then.category = "closed"
+then.items = [1, 2, 3]
+
+[cases.actor-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "actor_zero_uninitialized"
+then.ok = false
+then.error_code = "30502"
+then.category = "invalid_input"
+
+[cases.actor-single-writer-fifo-order-sensitive]
+at = ["unit"]
+writes = []
+when.operation = "actor_fifo_state"
+when.int_limit = 8
+when.samples = [1, 2, 3, 4]
+then.ok = true
+then.error_code = ""
+then.int_output = 1234
+then.int_secondary = 4
+
+[cases.actor-ref-stale-after-stop-rejected]
+at = ["unit"]
+writes = []
+when.operation = "actor_stale_ref"
+when.int_limit = 4
+then.ok = false
+then.error_code = "30508"
+then.category = "conflict"
+
+[cases.actor-stop-unset-mode-rejected]
+at = ["unit"]
+writes = []
+when.operation = "actor_stop_unset"
+when.int_limit = 4
+then.ok = false
+then.error_code = "30501"
+then.category = "invalid_input"
+
+[cases.supervisor-one-for-one-restarts-within-budget-then-escalates]
+at = ["unit"]
+writes = []
+when.operation = "supervisor_one_for_one_budget"
+when.int_limit = 2
+when.int_arg = 100
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+then.text_output = "restarted_one,restarted_one,escalated"
+
+[cases.supervisor-after-escalation-returns-err-escalated]
+at = ["unit"]
+writes = []
+when.operation = "supervisor_post_escalation"
+when.int_limit = 1
+when.int_arg = 100
+then.ok = false
+then.error_code = "30512"
+then.category = "unavailable"
+
+[cases.supervisor-window-expiry-replenishes-budget]
+at = ["unit"]
+writes = []
+when.operation = "supervisor_window_expiry"
+when.int_limit = 1
+when.int_arg = 100
+when.int_extra = 150
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = false
+
+[cases.supervisor-one-for-all-resets-all-children]
+at = ["unit"]
+writes = []
+when.operation = "supervisor_one_for_all"
+when.int_limit = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.text_output = "restarted_all"
+
+[approval]
+behavior_ref = "dr2b:00c7e625a3cb"
+assurance_ref = "dr2a:3899198df6de"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:18Z

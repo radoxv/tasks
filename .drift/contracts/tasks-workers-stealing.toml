@@ -1,0 +1,122 @@
+drift = "0.3"
+id = "tasks-workers-stealing"
+intent = "Verify lock-free bounded Chase-Lev WorkDeque[T] owner-LIFO/thief-FIFO ordering, error atomicity, multi-stealer conservation, stealing Scheduler lifecycle, and fork/join JoinGroup completeness in tasks.workers.stealing."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.workers.stealing"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["workers/stealing/**"]
+
+[cases.deque-invalid-non-power-of-two-rejected]
+at = ["unit"]
+writes = []
+when.operation = "deque_invalid_config"
+when.int_limit = 3
+then.ok = false
+then.error_code = "30201"
+then.category = "invalid_input"
+
+[cases.deque-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "deque_zero_uninitialized"
+then.ok = false
+then.error_code = "30202"
+then.category = "invalid_input"
+
+[cases.deque-owner-lifo-and-thief-fifo]
+at = ["unit"]
+writes = []
+when.operation = "deque_lifo_fifo"
+when.int_limit = 4
+when.samples = [10, 20, 30, 40]
+then.ok = true
+then.error_code = ""
+then.int_output = 40
+then.int_secondary = 10
+then.items = [20, 30]
+
+[cases.deque-try-push-full-non-error-atomic]
+at = ["unit"]
+writes = []
+when.operation = "deque_full_atomic"
+when.int_limit = 2
+when.samples = [5, 6, 7]
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 2
+then.items = [5, 6]
+
+[cases.deque-concurrent-owner-and-thieves-exact-tokens]
+at = ["unit"]
+writes = []
+when.operation = "deque_concurrent_conservation"
+when.int_limit = 8
+when.samples = [1, 2, 3, 4, 5, 6, 7, 8]
+then.ok = true
+then.error_code = ""
+then.int_output = 8
+then.items = [1, 2, 3, 4, 5, 6, 7, 8]
+
+[cases.scheduler-not-started-rejected]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_not_started"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30204"
+then.category = "conflict"
+
+[cases.scheduler-submit-and-drain-all-jobs]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_drain"
+when.int_limit = 2
+when.int_input = 12
+then.ok = true
+then.error_code = ""
+then.int_output = 12
+then.int_secondary = 12
+
+[cases.scheduler-submit-after-stop-rejected]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_closed"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30206"
+then.category = "closed"
+
+[cases.join-group-fork-and-wait-complete]
+at = ["unit"]
+writes = []
+when.operation = "join_group_complete"
+when.int_limit = 1
+when.int_input = 8
+then.ok = true
+then.error_code = ""
+then.int_output = 36
+
+[cases.join-group-fail-fast-propagates-foreign-error]
+at = ["unit"]
+writes = []
+when.operation = "join_group_fail_fast"
+when.int_limit = 2
+when.int_input = 91002
+then.ok = false
+then.error_code = "91002"
+then.category = "unavailable"
+
+[approval]
+behavior_ref = "dr2b:a548e902267b"
+assurance_ref = "dr2a:0c114c583fae"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:18Z

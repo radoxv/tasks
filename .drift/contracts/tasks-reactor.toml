@@ -1,0 +1,114 @@
+drift = "0.3"
+id = "tasks-reactor"
+intent = "Verify Reactor configuration validation, monotonic ManualClock timer ordering, generational timer/registration stale-handle rejection, cross-thread wakeups without lost wakeups, context cancellation, bounded CompletionOp dispatch, and closed rejection in tasks.reactor."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.reactor"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["reactor/**"]
+
+[cases.reactor-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "reactor_zero_uninitialized"
+then.ok = false
+then.error_code = "30402"
+then.category = "invalid_input"
+
+[cases.reactor-monotonic-timers-fire-in-due-order]
+at = ["unit"]
+writes = []
+when.operation = "reactor_timers_order"
+when.samples = [30, 10, 20]
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.items = [2, 3, 1]
+
+[cases.reactor-timer-unaffected-by-wall-clock-jump]
+at = ["unit"]
+writes = []
+when.operation = "reactor_timer_wall_jump"
+when.int_input = 50
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+
+[cases.reactor-cancel-timer-prevents-firing]
+at = ["unit"]
+writes = []
+when.operation = "reactor_cancel_timer"
+when.int_input = 25
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+then.int_output = 0
+
+[cases.reactor-cross-store-handle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "reactor_store_mismatch"
+then.ok = false
+then.error_code = "30409"
+then.category = "conflict"
+
+[cases.reactor-stale-handle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "reactor_stale_handle"
+then.ok = false
+then.error_code = "30408"
+then.category = "conflict"
+
+[cases.reactor-cross-thread-wake-delivers-wake-event]
+at = ["unit"]
+writes = []
+when.operation = "reactor_wake"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+
+[cases.reactor-wait-into-canceled-and-domain-mismatch]
+at = ["unit"]
+writes = []
+when.operation = "reactor_clock_mismatch"
+then.ok = false
+then.error_code = "30416"
+then.category = "invalid_input"
+
+[cases.reactor-completion-submit-and-deliver-with-id]
+at = ["unit"]
+writes = []
+when.operation = "reactor_completion_deliver"
+when.int_input = 77
+when.int_arg = 16
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 77
+then.int_tertiary = 16
+then.bool_output = true
+
+[cases.reactor-close-rejects-subsequent-operations]
+at = ["unit"]
+writes = []
+when.operation = "reactor_closed"
+then.ok = false
+then.error_code = "30403"
+then.category = "closed"
+
+[approval]
+behavior_ref = "dr2b:96114e524d50"
+assurance_ref = "dr2a:eeff9b93e1dd"
+by = "Lukasz Radkiewicz"
+at = 2026-12-10T23:41:18Z
