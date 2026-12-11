@@ -156,6 +156,7 @@ fn slow_cancel_work(mut _ WorkerLocal, mut ctx bctx.Context, user_data voidptr) 
 
 fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 	mut zd := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	assert !isnil(zd)
 	assert zd.len() == 0
 	assert zd.cap() == 0
 	if _ := zd.try_push_bottom(1) {
@@ -180,6 +181,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 	}
 
 	mut dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	assert !isnil(dq)
 	unsafe {
 		*dq = new_work_deque[int](WorkDequeConfig{
 			capacity:     4
@@ -203,6 +205,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 	}
 	unsafe { vals.free() }
 	mut st := unsafe { &WorkStealer[int](voidptr(vcalloc(int(sizeof(WorkStealer[int]))))) }
+	assert !isnil(st)
 	unsafe {
 		*st = dq.clone_stealer() or {
 			err.free()
@@ -238,6 +241,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 
 	// Full deque returns false atomically without mutating state
 	mut dq2 := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	assert !isnil(dq2)
 	unsafe {
 		*dq2 = new_work_deque[int](WorkDequeConfig{
 			capacity:     2
@@ -281,6 +285,7 @@ fn test_work_deque_multiword_payload_owner_vs_thieves() {
 	mut dq := unsafe {
 		&WorkDeque[MultiWordToken](voidptr(vcalloc(int(sizeof(WorkDeque[MultiWordToken])))))
 	}
+	assert !isnil(dq)
 	unsafe {
 		*dq = new_work_deque[MultiWordToken](WorkDequeConfig{
 			capacity:     16
@@ -301,7 +306,9 @@ fn test_work_deque_multiword_payload_owner_vs_thieves() {
 		unsafe { seen.free() }
 	}
 	mut done_flag := unsafe { &u64(voidptr(vcalloc(int(sizeof(u64))))) }
+	assert !isnil(done_flag)
 	mut bad_word := unsafe { &u64(voidptr(vcalloc(int(sizeof(u64))))) }
+	assert !isnil(bad_word)
 	defer {
 		unsafe {
 			free(done_flag)
@@ -525,6 +532,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		return
 	}
 	mut sum := unsafe { &u64(voidptr(vcalloc(int(sizeof(u64))))) }
+	assert !isnil(sum)
 	defer {
 		unsafe { free(sum) }
 	}

@@ -99,6 +99,7 @@ fn test_law_single_threaded_deque_refinement() {
 	}
 	for cap in caps {
 		mut dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+		assert !isnil(dq)
 		unsafe {
 			*dq = new_work_deque[int](WorkDequeConfig{
 				capacity:     cap
@@ -165,6 +166,7 @@ fn test_law_single_threaded_deque_refinement() {
 fn test_law_multithreaded_chase_lev_conservation() {
 	n_tokens := 120
 	mut dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	assert !isnil(dq)
 	unsafe {
 		*dq = new_work_deque[int](WorkDequeConfig{
 			capacity:     16
@@ -185,6 +187,7 @@ fn test_law_multithreaded_chase_lev_conservation() {
 		unsafe { seen.free() }
 	}
 	mut done_flag := unsafe { &u64(voidptr(vcalloc(int(sizeof(u64))))) }
+	assert !isnil(done_flag)
 	defer {
 		unsafe { free(done_flag) }
 	}

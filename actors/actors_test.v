@@ -8,6 +8,7 @@ import time
 
 fn test_mailbox_bounded_fifo_and_full_non_error() {
 	mut mb := unsafe { &Mailbox[int](voidptr(vcalloc(int(sizeof(Mailbox[int]))))) }
+	assert !isnil(mb)
 	unsafe {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity: 2
@@ -68,6 +69,7 @@ fn test_mailbox_bounded_fifo_and_full_non_error() {
 
 fn test_mailbox_close_rejects_send_and_drains() {
 	mut mb := unsafe { &Mailbox[int](voidptr(vcalloc(int(sizeof(Mailbox[int]))))) }
+	assert !isnil(mb)
 	unsafe {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity:    4
@@ -126,6 +128,7 @@ fn test_mailbox_close_rejects_send_and_drains() {
 
 fn test_mailbox_blocking_send_cancel_and_timeout() {
 	mut mb := unsafe { &Mailbox[int](voidptr(vcalloc(int(sizeof(Mailbox[int]))))) }
+	assert !isnil(mb)
 	unsafe {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity: 1
@@ -139,11 +142,14 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 	assert mb.try_send(1) or { false }
 
 	mut bg := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
+	assert !isnil(bg)
 	unsafe {
 		*bg = bctx.background()
 	}
 	mut ctx := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
+	assert !isnil(ctx)
 	mut cancel := unsafe { &bctx.Cancel(voidptr(vcalloc(int(sizeof(bctx.Cancel))))) }
+	assert !isnil(cancel)
 	unsafe {
 		*ctx, *cancel = bctx.with_cancel(mut bg, bctx.ContextOptions{
 			max_callbacks: 4
@@ -175,6 +181,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 	}
 
 	mut mc := unsafe { &clock.ManualClock(voidptr(vcalloc(int(sizeof(clock.ManualClock))))) }
+	assert !isnil(mc)
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
 			err.free()
@@ -199,6 +206,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 		return
 	}
 	mut mbg := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
+	assert !isnil(mbg)
 	unsafe {
 		*mbg = bctx.background_with_clock(mc_src) or {
 			err.free()
@@ -212,7 +220,9 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 		}
 	}
 	mut tctx := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
+	assert !isnil(tctx)
 	mut tcancel := unsafe { &bctx.Cancel(voidptr(vcalloc(int(sizeof(bctx.Cancel))))) }
+	assert !isnil(tcancel)
 	unsafe {
 		*tctx, *tcancel = bctx.with_timeout(mut mbg, 10 * time.millisecond, bctx.ContextOptions{
 			max_callbacks: 4
@@ -302,6 +312,7 @@ fn actor_fifo_handler(_ &bctx.Context, mut state IntState, msg int) ! {
 
 fn test_actor_single_writer_fifo_order_sensitive() {
 	mut a := unsafe { &Actor[IntState, int](voidptr(vcalloc(int(sizeof(Actor[IntState, int]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[IntState, int](ActorConfig{
 			mailbox_capacity: 8
@@ -330,6 +341,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 	}
 	assert a.stats().status == .running
 	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
+	assert !isnil(r)
 	unsafe {
 		*r = a.actor_ref() or {
 			err.free()
@@ -374,6 +386,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 
 fn test_actor_ref_stale_after_stop_and_restart() {
 	mut a := unsafe { &Actor[IntState, int](voidptr(vcalloc(int(sizeof(Actor[IntState, int]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[IntState, int](ActorConfig{
 			mailbox_capacity: 4
@@ -393,6 +406,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 		return
 	}
 	mut ref1 := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
+	assert !isnil(ref1)
 	unsafe {
 		*ref1 = a.actor_ref() or {
 			err.free()
@@ -437,6 +451,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 		errors.destroy_error(err)
 	}
 	mut ref2 := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
+	assert !isnil(ref2)
 	unsafe {
 		*ref2 = a.actor_ref() or {
 			err.free()
@@ -824,6 +839,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 		release: release
 	}
 	mut a := unsafe { &Actor[IntState, ImmediateMsg](voidptr(vcalloc(int(sizeof(Actor[IntState, ImmediateMsg]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[IntState, ImmediateMsg](ActorConfig{
 			mailbox_capacity: 4
@@ -857,6 +873,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 		return
 	}
 	mut r := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
+	assert !isnil(r)
 	unsafe {
 		*r = a.actor_ref() or {
 			err.free()
@@ -912,6 +929,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 fn test_actor_continue_running_and_stop_actor_discarded() {
 	// .continue_running with [5, -1, 7] -> failed == 1, processed == 2, status == .running before stop
 	mut a := unsafe { &Actor[IntState, int](voidptr(vcalloc(int(sizeof(Actor[IntState, int]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[IntState, int](ActorConfig{
 			mailbox_capacity: 4
@@ -935,6 +953,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 		return
 	}
 	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
+	assert !isnil(r)
 	unsafe {
 		*r = a.actor_ref() or {
 			err.free()
@@ -979,6 +998,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 		release: release
 	}
 	mut a2 := unsafe { &Actor[IntState, ImmediateMsg](voidptr(vcalloc(int(sizeof(Actor[IntState, ImmediateMsg]))))) }
+	assert !isnil(a2)
 	unsafe {
 		*a2 = new_actor[IntState, ImmediateMsg](ActorConfig{
 			mailbox_capacity: 8
@@ -1021,6 +1041,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 		return
 	}
 	mut r2 := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
+	assert !isnil(r2)
 	unsafe {
 		*r2 = a2.actor_ref() or {
 			err.free()
@@ -1093,6 +1114,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 		release: release
 	}
 	mut a := unsafe { &Actor[IntState, ImmediateMsg](voidptr(vcalloc(int(sizeof(Actor[IntState, ImmediateMsg]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[IntState, ImmediateMsg](ActorConfig{
 			mailbox_capacity: 1
@@ -1126,6 +1148,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 		return
 	}
 	mut r := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
+	assert !isnil(r)
 	unsafe {
 		*r = a.actor_ref() or {
 			err.free()
@@ -1142,6 +1165,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 		}
 	}
 	mut r_sender := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
+	assert !isnil(r_sender)
 	unsafe {
 		*r_sender = r.clone_handle() or {
 			err.free()

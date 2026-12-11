@@ -97,6 +97,7 @@ fn producer_worker(ref_in ActorRef[u64], start u64, count u64) {
 
 fn test_law_multi_producer_conservation_tsan() {
 	mut a := unsafe { &Actor[LawState, u64](voidptr(vcalloc(int(sizeof(Actor[LawState, u64]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[LawState, u64](ActorConfig{
 			mailbox_capacity: 32
@@ -120,6 +121,7 @@ fn test_law_multi_producer_conservation_tsan() {
 		return
 	}
 	mut r := unsafe { &ActorRef[u64](voidptr(vcalloc(int(sizeof(ActorRef[u64]))))) }
+	assert !isnil(r)
 	unsafe {
 		*r = a.actor_ref() or {
 			err.free()
@@ -166,6 +168,7 @@ fn test_law_multi_producer_conservation_tsan() {
 
 fn test_law_generational_actor_ref_invalidation() {
 	mut a := unsafe { &Actor[LawState, u64](voidptr(vcalloc(int(sizeof(Actor[LawState, u64]))))) }
+	assert !isnil(a)
 	unsafe {
 		*a = new_actor[LawState, u64](ActorConfig{
 			mailbox_capacity: 4

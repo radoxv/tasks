@@ -162,7 +162,7 @@ repository and are intentionally out of scope here.
 ## Verification & Development
 
 Verified baseline: **V 0.5.3** (`.v-version`, `tools/v-commit`),
-**`vlint` 0.2.1** (`vlint.toml`), and **DRIFT 0.15.0** (`tools/drift/revision`,
+**`vlint` 0.3.0** (semantic rules, `vlint.toml` schema v2), and **DRIFT 0.15.0** (`tools/drift/revision`,
 8 contracts / 80 cases). Install `radoxv/base` 0.2.0, `radoxv/memory` 0.1.0,
 and `radoxv/collections` 0.1.0 in `~/.vmodules/` or check them out as siblings.
 
@@ -194,7 +194,9 @@ make bridge-provenance # verify SHA-256 digests of vendored tools/drift/bridges/
 
 [Organization CI](https://github.com/radoxv/.github) runs documentation checks,
 native Linux and Windows tests, and Linux sanitizer and lint checks under a
-single `ci-gate`. The local DRIFT gate is separate from ordinary CI.
+single `ci-gate`. It selects the latest compatible `vlint` release for
+`vlint.toml` and verifies the archive checksum. The local DRIFT gate is
+separate from ordinary CI.
 
 ## Community & Support
 

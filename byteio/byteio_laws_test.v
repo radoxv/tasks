@@ -275,7 +275,7 @@ fn pipe_writer_worker(a_in &PipeWriterArg) {
 	mut bg := bctx.background()
 	mut off := 0
 	for off < a.data.len {
-		end := if off + 5 < a.data.len { off + 5 } else { a.data.len }
+		end := if a.data.len - off > 5 { off + 5 } else { a.data.len }
 		n := a.pipe.write_ctx(mut bg, a.data[off..end]) or {
 			unsafe { err.free() }
 			a.pipe.close_write()

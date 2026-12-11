@@ -38,7 +38,7 @@ docs/
   config.toml                     # Area configuration (owner approval required)
   profiles/tasks-api@1.toml       # Typed domain profile
   contracts/tasks-*.toml          # 8 behavioural contracts (1 per surface)
-vlint.toml                        # Fail-closed vlint policy (gc_none = true, v_version = "0.5.3", VL040-VL046 errors)
+vlint.toml                        # Fail-closed schema v2 policy with semantic build, FFI, and memory rules
 examples/basic/                   # Compilable runnable tour across all 8 surfaces
 tools/                            # Dev-only scripts, tools/v-commit, and tools/drift/ (bridge, tests, runners)
 ```

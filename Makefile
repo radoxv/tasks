@@ -97,7 +97,7 @@ lint:
 	'$(VLINT)' check-config --config vlint.toml .
 	@rc=0; out=$$('$(VLINT)' --config vlint.toml . 2>&1) || rc=$$?; \
 	if [ -n "$$out" ]; then echo "$$out"; fi; \
-	if [ "$$rc" -ne 0 ] || echo "$$out" | grep -qE 'warning:|warn\[|VL[0-9]{3}'; then exit 1; fi
+	if [ "$$rc" -ne 0 ] || echo "$$out" | grep -qE 'warning:|warn[[:space:]]*\['; then exit 1; fi
 
 check-imports:
 	python3 tools/check_imports.py

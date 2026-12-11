@@ -33,7 +33,8 @@ a minimal reproduction, and the impact and conditions needed to trigger it.
 - **Manual-memory and concurrency safety.** `make lsan` compiles and runs every
   module test suite and example under `-gc none` with ASan, LSan, and UBSan
   (`0` leaks), `make tsan` checks concurrent suites across all modules under
-  GCC ThreadSanitizer (`0` data races), and `vlint` enforces `VL001`–`VL046`.
+  GCC ThreadSanitizer (`0` data races), and `vlint` enforces the semantic
+  build, FFI, and memory rules in `vlint.toml`.
 - **Offline verification.** The Makefile exports
   `V_C_ERROR_BUG_REPORT_DISABLED=1` so V compiler checks do not send compile
   snippets externally. `make bridge-provenance` checks the vendored MIT DRIFT V
