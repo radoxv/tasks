@@ -4,6 +4,9 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Align CI and documentation dependency pin to `radoxv/base@v0.2.1` (upstream TSan fix in `base.context` child release).
+- Enable the 5 new `vlint` `0.3.1` rules in `vlint.toml` (`build-os-suffix-hazard`, `ffi-win-macro-conflict`, `mem-interface-box-leak`, `mem-io-break-hazard`, `mem-struct-ptr-eq-hazard`).
+
 ## 0.1.0 — 2026-12-11
 
 Initial open-source release under the MIT License.
