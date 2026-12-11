@@ -1,5 +1,5 @@
 # vlint policy file (fail-closed: no hidden defaults in the CLI binary).
-version = 1
+version = 2
 
 [profile]
 gc_none = true
@@ -24,49 +24,69 @@ build_files = ["Makefile"]
 [baseline]
 path = ""
 
-[rules]
-VL001 = "error" # unscoped-c-flag
-VL002 = "error" # alloc-in-loop
-VL003 = "error" # append-without-cap
-VL004 = "error" # tos-to-c-call
-VL005 = "error" # c-fn-vlib-collision
-VL006 = "error" # or-block-err-leak
-VL007 = "error" # unchecked-float-cast
-VL008 = "error" # asymmetric-comptime-flag
-VL009 = "error" # unconditional-clone-in-loop
-VL010 = "error" # v-vet-unchecked-stdout
-VL012 = "error" # prod-missing-ffp-contract-off
-VL013 = "error" # bytestr-buffer-leak
-VL014 = "error" # map-keys-in-for
-VL015 = "warn"  # linear-in-growing-slice
-VL016 = "error" # typed-array-free-uaf
-VL017 = "error" # builder-buffer-leak
-VL018 = "warn"  # string-concat-in-loop
-VL019 = "warn"  # map-values-alloc-pred
-VL020 = "error" # loop-defer-hazard
-VL021 = "warn"  # chained-array-alloc
-VL022 = "warn"  # case-conv-in-loop
-VL023 = "warn"  # sorted-copy-in-for
-VL024 = "warn"  # builder-str-anon-leak
-VL025 = "warn"  # string-bytes-alloc-pred
-VL026 = "warn"  # split-or-fields-index
-VL027 = "error" # discarded-owned-range-result
-VL028 = "error" # temporary-string-range-probe
-VL029 = "warn"  # loop-invariant-alloc-call
-VL030 = "warn"  # join-in-sort-comparator
-VL031 = "error" # c-ffi-int-ptr-abi
-VL032 = "error" # push-then-free-uaf
-VL033 = "error" # borrowed-string-slice-free
-VL034 = "error" # elem-free-then-deep-free
-VL035 = "warn"  # double-map-lookup
-VL036 = "warn"  # slice-delete-zero-in-loop
-VL037 = "error" # arrays-copy-into-zero-len-cap
-VL038 = "error" # string-range-prefix-suffix-alloc
-VL039 = "warn"  # runes-alloc-in-loop
-VL040 = "error" # arena-protocol-violation
-VL041 = "error" # arena-payload-after-reset
-VL042 = "error" # direct-array-access-oob
-VL043 = "error" # invalid-const-alignment-api
-VL044 = "error" # owner-free-invalidates-slice-view
-VL045 = "error" # isa-header-or-tu-flag-hazard
-VL046 = "error" # build-fast-math-strict-fp-conflict
+[rules.build]
+build-comptime-guard-mismatch = "error"
+build-fast-math-fp-conflict = "error"
+build-prod-fp-contract-hazard = "error"
+build-submodule-vlib-conflict = "error"
+build-vet-stdout-unchecked = "error"
+
+[rules.ffi]
+ffi-aligned-alloc-hazard = "error"
+ffi-c-flag-hazard = "error"
+ffi-c-fn-vlib-conflict = "error"
+ffi-const-align-abi = "error"
+ffi-div64-hi-unchecked = "error"
+ffi-float-cast-unchecked = "error"
+ffi-float-product-sign-bug = "warn"
+ffi-int-ptr-abi = "error"
+ffi-isa-header-hazard = "error"
+ffi-local-header-hazard = "error"
+ffi-tos-c-call-hazard = "error"
+
+[rules.memory]
+mem-anon-slice-arg-leak = "error"
+mem-append-uncapped-alloc = "error"
+mem-arena-protocol-hazard = "error"
+mem-arena-reset-uaf = "error"
+mem-borrowed-slice-uaf = "error"
+mem-builder-buf-leak = "error"
+mem-builder-str-leak = "warn"
+mem-bytestr-buf-leak = "error"
+mem-chained-array-alloc = "warn"
+mem-copy-zero-len-bug = "error"
+mem-direct-array-oob = "error"
+mem-double-map-perf = "warn"
+mem-elem-deep-free-uaf = "error"
+mem-error-return-leak = "error"
+mem-for-sorted-alloc = "warn"
+mem-generic-fixed-array-leak = "error"
+mem-iterator-receiver-leak = "warn"
+mem-linear-slice-perf = "warn"
+mem-loop-alloc = "error"
+mem-loop-case-alloc = "warn"
+mem-loop-clone-alloc = "error"
+mem-loop-concat-alloc = "warn"
+mem-loop-defer-hazard = "error"
+mem-loop-invariant-alloc = "warn"
+mem-loop-runes-alloc = "warn"
+mem-map-keys-alloc = "error"
+mem-map-values-alloc = "warn"
+mem-narrow-result-leak = "warn"
+mem-or-discard-codegen-bug = "error"
+mem-or-err-leak = "error"
+mem-posix-stat-leak = "warn"
+mem-push-free-uaf = "error"
+mem-range-affix-alloc = "error"
+mem-range-probe-alloc = "error"
+mem-range-result-leak = "error"
+mem-signed-add-overflow = "error"
+mem-slice-delete-zero-perf = "warn"
+mem-sort-join-alloc = "warn"
+mem-split-index-alloc = "warn"
+mem-string-bytes-alloc = "warn"
+mem-to-wide-buf-leak = "error"
+mem-typed-array-uaf = "error"
+mem-unsigned-add-overflow = "error"
+mem-vcalloc-unchecked = "error"
+mem-view-owner-free-uaf = "error"

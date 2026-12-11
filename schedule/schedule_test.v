@@ -263,6 +263,7 @@ fn test_scheduler_cancel_outcomes_and_mismatch() {
 
 fn test_scheduler_reentrant_self_cancel_in_tick() {
 	mut mc := unsafe { &clock.ManualClock(vcalloc(int(sizeof(clock.ManualClock)))) }
+	assert !isnil(mc)
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
 			err.free()
@@ -281,6 +282,7 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 		return
 	}
 	mut sch := unsafe { &WheelScheduler(vcalloc(int(sizeof(WheelScheduler)))) }
+	assert !isnil(sch)
 	unsafe {
 		*sch = new_wheel_scheduler(WheelSchedulerConfig{
 			max_jobs:    4
@@ -298,6 +300,7 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 		}
 	}
 	mut rc := unsafe { &ReentrantCancelCtx(vcalloc(int(sizeof(ReentrantCancelCtx)))) }
+	assert !isnil(rc)
 	rc.sched = *sch
 	id := sch.every(10, .fixed_delay, .continue_periodic, reentrant_cancel_cb, voidptr(rc)) or {
 		unsafe { err.free() }
@@ -724,15 +727,15 @@ fn test_scheduler_interrupted_tick_does_not_strand_due_jobs() {
 	mut state := CancelMidTickCtx{
 		cancel: cancel
 	}
-	_ = sch.after(10, mid_tick_job1, voidptr(&state)) or {
-		unsafe { err.free() }
+	sch.after(10, mid_tick_job1, voidptr(&state)) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
-	_ = sch.after(10, mid_tick_job2, voidptr(&state)) or {
-		unsafe { err.free() }
+	sch.after(10, mid_tick_job2, voidptr(&state)) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
 	mc.advance(20) or {
 		unsafe { err.free() }
@@ -809,10 +812,10 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 	mut bg := bctx.background()
 
 	// Coalesce: period 20, advance 45 -> fires at 1020, skips 1040 (missed=1), next_due == start + 60
-	_ = sch.every(20, .fixed_rate_coalesce, .continue_periodic, noop_sched_job, unsafe { nil }) or {
-		unsafe { err.free() }
+	sch.every(20, .fixed_rate_coalesce, .continue_periodic, noop_sched_job, unsafe { nil }) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
 	mc.advance(45) or {
 		unsafe { err.free() }
@@ -876,10 +879,10 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 	mut adv_ctx := AdvanceClockCtx{
 		mc: &mc2
 	}
-	_ = sch2.every(10, .fixed_delay, .continue_periodic, advance_clock_job, voidptr(&adv_ctx)) or {
-		unsafe { err.free() }
+	sch2.every(10, .fixed_delay, .continue_periodic, advance_clock_job, voidptr(&adv_ctx)) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
 	mc2.advance(10) or {
 		unsafe { err.free() }
@@ -894,10 +897,10 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 	assert rep2.has_next_due && rep2.next_due_ns == start_ns + 10 + 7 + 10
 
 	// Failing job under .continue_periodic stays active
-	_ = sch2.every(10, .fixed_delay, .continue_periodic, failing_periodic_job, unsafe { nil }) or {
-		unsafe { err.free() }
+	sch2.every(10, .fixed_delay, .continue_periodic, failing_periodic_job, unsafe { nil }) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
 	mc2.advance(10) or {
 		unsafe { err.free() }
@@ -926,12 +929,12 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		return
 	}
 	mut cnt := u64(0)
-	_ = sch3.after(2 * u64(time.millisecond), fn (_ &bctx.Context, ud voidptr) ! {
+	sch3.after(2 * u64(time.millisecond), fn (_ &bctx.Context, ud voidptr) ! {
 		stdatomic.add_u64(unsafe { &u64(ud) }, 1)
 	}, voidptr(&cnt)) or {
-		unsafe { err.free() }
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
 	t_close := spawn close_after_delay(sch3, 20 * time.millisecond)
 	sch3.run_until(mut bg, 2 * time.millisecond) or {
@@ -1171,15 +1174,15 @@ fn test_wheel_scheduler_next_due_ns() {
 		mc.destroy()
 	}
 	assert sch.next_due_ns() == none
-	_ = sch.after(50, noop_sched_job, unsafe { nil }) or {
-		unsafe { err.free() }
+	sch.after(50, noop_sched_job, unsafe { nil }) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
-	_ = sch.after(20, noop_sched_job, unsafe { nil }) or {
-		unsafe { err.free() }
+	sch.after(20, noop_sched_job, unsafe { nil }) or {
+		errors.destroy_error(err)
 		assert false
-		JobId{}
+		return
 	}
 	due := sch.next_due_ns() or {
 		assert false

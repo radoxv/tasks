@@ -48,6 +48,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 		state: seed
 	}
 	mut mc := unsafe { &clock.ManualClock(vcalloc(int(sizeof(clock.ManualClock)))) }
+	assert !isnil(mc)
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
 			err.free()
@@ -66,6 +67,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 		return
 	}
 	mut sch := unsafe { &WheelScheduler(vcalloc(int(sizeof(WheelScheduler)))) }
+	assert !isnil(sch)
 	unsafe {
 		*sch = new_wheel_scheduler(WheelSchedulerConfig{
 			max_jobs:    32
@@ -84,6 +86,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 	}
 
 	mut actual_log := unsafe { &WheelLog(vcalloc(int(sizeof(WheelLog)))) }
+	assert !isnil(actual_log)
 	actual_log.tags = []u64{cap: 128}
 	mut items := []WheelItem{cap: 128}
 	mut model := []ModelJob{cap: 128}

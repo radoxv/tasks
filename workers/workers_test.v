@@ -67,6 +67,7 @@ fn nested_guard_first_cb(mut _ bctx.Context, user_data voidptr) ! {
 	d.is_worker_true = d.pool.is_worker_thread()
 
 	mut ctx := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
+	assert !isnil(ctx)
 	unsafe {
 		*ctx = bctx.background()
 	}
@@ -229,6 +230,7 @@ fn test_pool_lifecycle_not_started_already_started_and_closed() {
 
 fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 	mut p := unsafe { &Pool(voidptr(vcalloc(int(sizeof(Pool))))) }
+	assert !isnil(p)
 	unsafe {
 		*p = new_pool(PoolConfig{
 			worker_count:   1
@@ -287,6 +289,7 @@ fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 
 fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 	mut p := unsafe { &Pool(voidptr(vcalloc(int(sizeof(Pool))))) }
+	assert !isnil(p)
 	unsafe {
 		*p = new_pool(PoolConfig{
 			worker_count:   2
@@ -314,6 +317,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 		unsafe { free(c) }
 	}
 	mut ctx := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
+	assert !isnil(ctx)
 	unsafe {
 		*ctx = bctx.background()
 	}
@@ -339,6 +343,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 
 	// Second pool: cancel_now discards queued unstarted jobs
 	mut p2 := unsafe { &Pool(voidptr(vcalloc(int(sizeof(Pool))))) }
+	assert !isnil(p2)
 	unsafe {
 		*p2 = new_pool(PoolConfig{
 			worker_count:   1
@@ -383,9 +388,9 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 	}
 	entered.wait()
 	for _ in 0 .. 5 {
-		_ = p2.try_submit(simple_inc_work, voidptr(c)) or {
-			unsafe { err.free() }
-			false
+		if _ := p2.try_submit(simple_inc_work, voidptr(c)) {
+		} else {
+			errors.destroy_error(err)
 		}
 	}
 	p2.stop(.cancel_now) or {
@@ -778,6 +783,7 @@ fn batch_thread_runner(arg_in &BatchThreadArg) {
 
 fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 	mut p := unsafe { &Pool(voidptr(vcalloc(int(sizeof(Pool))))) }
+	assert !isnil(p)
 	unsafe {
 		*p = new_pool(PoolConfig{
 			worker_count:   1
@@ -810,6 +816,7 @@ fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 		}
 	}
 	mut arg := unsafe { &BatchThreadArg(voidptr(vcalloc(int(sizeof(BatchThreadArg))))) }
+	assert !isnil(arg)
 	unsafe {
 		arg.pool = p.clone_handle() or {
 			err.free()

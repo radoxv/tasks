@@ -155,6 +155,7 @@ fn test_law_shutdown_conservation() {
 		n_jobs := int(rng.next_u32() % 20) + 1
 		use_cancel := (trial % 2) == 1
 		mut p := unsafe { &Pool(voidptr(vcalloc(int(sizeof(Pool))))) }
+		assert !isnil(p)
 		unsafe {
 			*p = new_pool(PoolConfig{
 				worker_count:   2
@@ -176,6 +177,7 @@ fn test_law_shutdown_conservation() {
 			return
 		}
 		mut ran := unsafe { &u64(voidptr(vcalloc(int(sizeof(u64))))) }
+		assert !isnil(ran)
 		mut k := u64(0)
 		mut kf := u64(0)
 		for i := 0; i < n_jobs; i++ {

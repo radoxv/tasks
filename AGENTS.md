@@ -43,6 +43,8 @@ root module; `workers`, `workers/stealing`, `byteio`, `reactor`, `actors`,
 - **Changelog & review:** update `CHANGELOG.md` under `## [Unreleased]` for
   code, build, and contract PRs (or apply `skip-changelog`). On green code PRs,
   consider [Countergreen](https://github.com/rad-ox/countergreen) before merge.
+  Use [Assertide](https://github.com/rad-ox/assertide) to check scoped claims
+  against their evidence.
 
 ## Verify
 

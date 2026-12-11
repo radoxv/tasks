@@ -217,16 +217,16 @@ sanitizer verification.
 
 ---
 
-## 6. V 0.5.3 `-gc none` & `vlint` (`VL001`–`VL046`) Rules
+## 6. V 0.5.3 `-gc none` and semantic `vlint` rules
 
 1. **Static-literal errors only** (`base.errors.new_literal(...)`); free caught
-   errors with `errors.destroy_error(err)` (`VL006`).
+   errors with `errors.destroy_error(err)` (`mem-or-err-leak`).
 2. **No fixed-size array fields in generic structs with `mut` methods** and
    **no `io.Reader`/`io.Writer` interface-boxing calls** under `-gc none`.
 3. **Isolate narrow-scalar Result unwraps (`vlang/v#33658`)** into `mut &T` /
    `&T` helpers when a function also owns stack-allocated resource structs.
 4. **Avoid `os.stat` (`vlang/v#33522`) and free any `to_wide()` buffers
    (`vlang/v#33659`).**
-5. **`vlint.toml`:** Enforces `gc_none = true`, `v_version = "0.5.3"`,
-   `VL040`–`VL046 = "error"`, and 0 errors / 0 warnings across all modules and
-   examples.
+5. **`vlint.toml`:** Uses schema v2 and semantic build, FFI, and memory rules
+   with `gc_none = true` and `v_version = "0.5.3"`. `make lint` requires zero
+   errors and warnings across all modules and examples.
