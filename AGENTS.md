@@ -21,7 +21,7 @@ root module; `workers`, `workers/stealing`, `byteio`, `reactor`, `actors`,
 ## Hard invariants
 
 - **Strict acyclic DAG:** `radoxv/base` (`v0.2.2`), `radoxv/memory` (`v0.1.0`),
-  and `radoxv/collections` (`v0.1.0`) are the **only** external runtime
+  and `radoxv/collections` (`v0.1.1`) are the **only** external runtime
   dependencies. `codec`, `kernels`, `flow`, `storage`, `wire`, `ai`, `check`,
   `state`, `drift_v`, `cpu`, `data`, and `geometry` are forbidden in production.
   Run `make check-imports`.
