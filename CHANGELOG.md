@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Replace `JoinGroup` `on_cancel` parent-bridge workaround with native `base.context.with_cancel(mut parent, ...)` derivation (consumes parent `max_children` instead of `max_callbacks`, preserves parent deadline cause in `jg_cancel_cb`, requires `radoxv/base >= 0.2.2`).
+- Align CI and documentation dependency pin to `radoxv/base@v0.2.2`.
 - Align CI and documentation dependency pin to `radoxv/base@v0.2.1` (upstream TSan fix in `base.context` child release).
 - Enable the 5 new `vlint` `0.3.1` rules in `vlint.toml` (`build-os-suffix-hazard`, `ffi-win-macro-conflict`, `mem-interface-box-leak`, `mem-io-break-hazard`, `mem-struct-ptr-eq-hazard`).
 

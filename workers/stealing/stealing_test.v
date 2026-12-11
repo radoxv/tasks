@@ -1,5 +1,6 @@
 module stealing
 
+import base.clock as bclock
 import base.context as bctx
 import base.errors
 import sync
@@ -1042,4 +1043,529 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 	assert stdatomic.load_i64(&observed_len) >= 0
 	assert s.stats().local_pops >= 1
 	assert s.stats().executed >= 2
+}
+
+fn noop_parent_cb(_ int, _ voidptr) {}
+
+fn test_join_group_parent_quota_uses_max_children() {
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          1
+		deque_capacity:        8
+		global_queue_capacity: 8
+		max_callbacks:         4
+		max_children:          4
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		s.destroy()
+	}
+	s.start() or {
+		unsafe { err.free() }
+		assert false
+	}
+
+	mut bg := bctx.background()
+
+	// Case (a): max_children: 1, max_callbacks: 4 admits 1 live JoinGroup, rejects 2nd, admits after destroy.
+	mut parent_a, mut cancel_a := bctx.with_cancel(mut bg, bctx.ContextOptions{
+		max_callbacks: 4
+		max_children:  1
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		cancel_a.close()
+		parent_a.destroy()
+	}
+	mut jg1 := s.new_join_group(mut parent_a, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .fail_fast
+		max_callbacks: 2
+		max_children:  2
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	if _ := s.new_join_group(mut parent_a, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .fail_fast
+		max_callbacks: 2
+		max_children:  2
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_context_callbacks_full
+		errors.destroy_error(err)
+	}
+	jg1.destroy()
+	mut jg2 := s.new_join_group(mut parent_a, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .fail_fast
+		max_callbacks: 2
+		max_children:  2
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	jg2.destroy()
+
+	// Case (b): max_children: 2, max_callbacks: 1 with callback slot occupied still admits 2 JoinGroups.
+	mut parent_b, mut cancel_b := bctx.with_cancel(mut bg, bctx.ContextOptions{
+		max_callbacks: 1
+		max_children:  2
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		cancel_b.close()
+		parent_b.destroy()
+	}
+	mut reg := parent_b.on_cancel(noop_parent_cb, unsafe { nil }) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		reg.close()
+	}
+	mut jg_b1 := s.new_join_group(mut parent_b, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .fail_fast
+		max_callbacks: 2
+		max_children:  2
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut jg_b2 := s.new_join_group(mut parent_b, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .fail_fast
+		max_callbacks: 2
+		max_children:  2
+	}) or {
+		jg_b1.destroy()
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	jg_b2.destroy()
+	jg_b1.destroy()
+
+	s.stop(.drain) or {
+		unsafe { err.free() }
+		assert false
+	}
+}
+
+struct DeadlineCauseData {
+mut:
+	entered      &sync.Semaphore = unsafe { nil }
+	worker_cause &i64            = unsafe { nil }
+}
+
+fn deadline_cause_worker(mut _ WorkerLocal, mut ctx bctx.Context, user_data voidptr) ! {
+	mut d := unsafe { &DeadlineCauseData(user_data) }
+	d.entered.post()
+	for i := 0; i < 2000; i++ {
+		if ctx.is_done() {
+			stdatomic.store_i64(d.worker_cause, i64(ctx.cause_code()))
+			return
+		}
+		time.sleep(1 * time.millisecond)
+	}
+}
+
+fn advance_manual_clock_worker(mc_in &bclock.ManualClock) {
+	mut mc := unsafe { &bclock.ManualClock(mc_in) }
+	time.sleep(10 * time.millisecond)
+	mc.advance(100_000_000) or { unsafe { err.free() } }
+}
+
+fn test_join_group_parent_deadline_preserves_worker_cause() {
+	wall := bclock.new_timestamp(0, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mut mc_box := &bclock.ManualClock{}
+	mc_tmp := bclock.new_manual_clock(wall, 0) or {
+		errors.destroy_error(err)
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+	unsafe {
+		*mc_box = mc_tmp
+	}
+	src := mc_box.monotonic_source() or {
+		errors.destroy_error(err)
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+	mut root := bctx.background_with_clock(src) or {
+		errors.destroy_error(err)
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+	mut parent, mut p_cancel := bctx.with_timeout(mut root, 50 * time.millisecond, bctx.ContextOptions{
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		root.destroy()
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          1
+		deque_capacity:        8
+		global_queue_capacity: 8
+		max_callbacks:         4
+		max_children:          4
+	}) or {
+		errors.destroy_error(err)
+		p_cancel.close()
+		parent.destroy()
+		root.destroy()
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+	s.start() or {
+		errors.destroy_error(err)
+		s.destroy()
+		p_cancel.close()
+		parent.destroy()
+		root.destroy()
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+
+	mut jg := s.new_join_group(mut parent, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .collect_all
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		s.stop(.drain) or { errors.destroy_error(err) }
+		s.destroy()
+		p_cancel.close()
+		parent.destroy()
+		root.destroy()
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		assert false
+		return
+	}
+
+	mut entered := sync.new_semaphore()
+	mut worker_cause := i64(0)
+	mut d := DeadlineCauseData{
+		entered:      entered
+		worker_cause: &worker_cause
+	}
+	jg.fork(deadline_cause_worker, voidptr(&d)) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	entered.wait()
+	adv_th := spawn advance_manual_clock_worker(mc_box)
+	if _ := jg.wait(mut parent) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_deadline_exceeded
+		errors.destroy_error(err)
+	}
+	adv_th.wait()
+	assert stdatomic.load_i64(&worker_cause) == i64(bctx.err_deadline_exceeded)
+
+	jg.destroy()
+	entered.destroy()
+	unsafe { free(entered) }
+	s.stop(.drain) or { errors.destroy_error(err) }
+	s.destroy()
+	p_cancel.close()
+	parent.destroy()
+	root.destroy()
+	mc_box.destroy()
+	unsafe { free(mc_box) }
+}
+
+struct CallbackWaitData {
+mut:
+	jg        &JoinGroup = unsafe { nil }
+	done_flag &u64       = unsafe { nil }
+	wait_rc   &i64       = unsafe { nil }
+}
+
+fn cb_wait_on_join_group(_ int, user_data voidptr) {
+	mut d := unsafe { &CallbackWaitData(user_data) }
+	mut bg := bctx.background()
+	d.jg.wait(mut bg) or {
+		stdatomic.store_i64(d.wait_rc, i64(errors.code_of(err)))
+		errors.destroy_error(err)
+		stdatomic.store_u64(d.done_flag, 1)
+		return
+	}
+	stdatomic.store_i64(d.wait_rc, 0)
+	stdatomic.store_u64(d.done_flag, 1)
+}
+
+struct PollDoneData {
+mut:
+	entered &sync.Semaphore = unsafe { nil }
+}
+
+fn poll_done_worker(mut _ WorkerLocal, mut ctx bctx.Context, user_data voidptr) ! {
+	mut d := unsafe { &PollDoneData(user_data) }
+	d.entered.post()
+	for i := 0; i < 2000; i++ {
+		if ctx.is_done() {
+			return
+		}
+		time.sleep(1 * time.millisecond)
+	}
+}
+
+fn test_join_group_parent_callback_wait_no_deadlock() {
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          2
+		deque_capacity:        8
+		global_queue_capacity: 8
+		max_callbacks:         4
+		max_children:          4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		s.destroy()
+	}
+	s.start() or {
+		errors.destroy_error(err)
+		assert false
+	}
+
+	mut bg := bctx.background()
+	mut parent, mut p_cancel := bctx.with_cancel(mut bg, bctx.ContextOptions{
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		p_cancel.close()
+		parent.destroy()
+	}
+
+	mut jg := s.new_join_group(mut parent, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .collect_all
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		jg.destroy()
+	}
+
+	mut entered := sync.new_semaphore()
+	defer {
+		entered.destroy()
+		unsafe { free(entered) }
+	}
+	mut pd := PollDoneData{
+		entered: entered
+	}
+	jg.fork(poll_done_worker, voidptr(&pd)) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	entered.wait()
+
+	mut cb_done := u64(0)
+	mut cb_rc := i64(-1)
+	mut cbd := CallbackWaitData{
+		jg:        &jg
+		done_flag: &cb_done
+		wait_rc:   &cb_rc
+	}
+	mut reg := parent.on_cancel(cb_wait_on_join_group, voidptr(&cbd)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		reg.close()
+	}
+
+	p_cancel.cancel()
+	assert stdatomic.load_u64(&cb_done) == 1
+	assert stdatomic.load_i64(&cb_rc) == 0
+
+	s.stop(.drain) or {
+		errors.destroy_error(err)
+		assert false
+	}
+}
+
+struct SiblingNestedData {
+mut:
+	sched     Scheduler
+	entered   &sync.Semaphore = unsafe { nil }
+	nested_ok &u64            = unsafe { nil }
+	saw_cause &i64            = unsafe { nil }
+}
+
+fn sibling_nested_worker(mut _ WorkerLocal, mut ctx bctx.Context, user_data voidptr) ! {
+	mut d := unsafe { &SiblingNestedData(user_data) }
+	d.entered.post()
+	mut child_jg := d.sched.new_join_group(mut ctx, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .collect_all
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		return
+	}
+	child_jg.fork(join_ok_work, unsafe { nil }) or { errors.destroy_error(err) }
+	mut bg := bctx.background()
+	child_jg.wait(mut bg) or { errors.destroy_error(err) }
+	child_jg.destroy()
+	stdatomic.store_u64(d.nested_ok, 1)
+
+	for i := 0; i < 2000; i++ {
+		if ctx.is_done() {
+			stdatomic.store_i64(d.saw_cause, i64(ctx.cause_code()))
+			return
+		}
+		time.sleep(1 * time.millisecond)
+	}
+}
+
+fn test_join_group_concurrent_sibling_and_nested_tsan() {
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          2
+		deque_capacity:        16
+		global_queue_capacity: 32
+		max_callbacks:         8
+		max_children:          8
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		s.destroy()
+	}
+	s.start() or {
+		errors.destroy_error(err)
+		assert false
+	}
+
+	mut bg := bctx.background()
+	mut parent, mut p_cancel := bctx.with_cancel(mut bg, bctx.ContextOptions{
+		max_callbacks: 16
+		max_children:  16
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		p_cancel.close()
+		parent.destroy()
+	}
+
+	mut jg1 := s.new_join_group(mut parent, JoinGroupConfig{
+		max_tasks:     4
+		error_policy:  .collect_all
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mut entered := sync.new_semaphore()
+	defer {
+		entered.destroy()
+		unsafe { free(entered) }
+	}
+	mut nested_ok := u64(0)
+	mut saw_cause := i64(0)
+	mut snd := SiblingNestedData{
+		sched:     s
+		entered:   entered
+		nested_ok: &nested_ok
+		saw_cause: &saw_cause
+	}
+	jg1.fork(sibling_nested_worker, voidptr(&snd)) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	entered.wait()
+
+	for i := 0; i < 100; i++ {
+		if i == 50 {
+			p_cancel.cancel()
+		}
+		mut jg2 := s.new_join_group(mut parent, JoinGroupConfig{
+			max_tasks:     2
+			error_policy:  .collect_all
+			max_callbacks: 2
+			max_children:  2
+		}) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		jg2.fork(join_ok_work, unsafe { nil }) or {
+			errors.destroy_error(err)
+			assert false
+		}
+		jg2.wait(mut bg) or { errors.destroy_error(err) }
+		jg2.destroy()
+	}
+
+	jg1.wait(mut bg) or { errors.destroy_error(err) }
+	jg1.destroy()
+
+	s.stop(.drain) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	assert stdatomic.load_u64(&nested_ok) == 1
+	assert stdatomic.load_i64(&saw_cause) == i64(bctx.err_canceled)
+	st := s.stats()
+	assert st.steals + st.local_pops + st.global_pops == st.executed + st.failed + st.discarded
 }
