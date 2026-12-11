@@ -185,7 +185,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 			capacity:     4
 			max_stealers: 1
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(dq)
 			assert false
 			return
@@ -205,7 +205,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 	mut st := unsafe { &WorkStealer[int](voidptr(vcalloc(int(sizeof(WorkStealer[int]))))) }
 	unsafe {
 		*st = dq.clone_stealer() or {
-			unsafe { err.free() }
+			err.free()
 			free(st)
 			assert false
 			return
@@ -243,7 +243,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 			capacity:     2
 			max_stealers: 1
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(dq2)
 			assert false
 			return
@@ -286,7 +286,7 @@ fn test_work_deque_multiword_payload_owner_vs_thieves() {
 			capacity:     16
 			max_stealers: 3
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(dq)
 			assert false
 			return

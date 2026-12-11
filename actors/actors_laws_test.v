@@ -104,7 +104,7 @@ fn test_law_multi_producer_conservation_tsan() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, LawState{ val: 0 }, law_sum_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(a)
 			assert false
 			return
@@ -122,7 +122,7 @@ fn test_law_multi_producer_conservation_tsan() {
 	mut r := unsafe { &ActorRef[u64](voidptr(vcalloc(int(sizeof(ActorRef[u64]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(r)
 			a.destroy()
 			free(a)
@@ -173,7 +173,7 @@ fn test_law_generational_actor_ref_invalidation() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, LawState{ val: 0 }, law_sum_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(a)
 			assert false
 			return

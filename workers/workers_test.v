@@ -236,7 +236,7 @@ fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(p)
 			assert false
 			return
@@ -294,7 +294,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(p)
 			assert false
 			return
@@ -346,7 +346,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(p2)
 			assert false
 			return
@@ -785,7 +785,7 @@ fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(p)
 			assert false
 			return
@@ -812,7 +812,7 @@ fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 	mut arg := unsafe { &BatchThreadArg(voidptr(vcalloc(int(sizeof(BatchThreadArg))))) }
 	unsafe {
 		arg.pool = p.clone_handle() or {
-			unsafe { err.free() }
+			err.free()
 			free(arg)
 			p.destroy()
 			assert false

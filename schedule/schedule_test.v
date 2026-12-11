@@ -265,7 +265,7 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 	mut mc := unsafe { &clock.ManualClock(vcalloc(int(sizeof(clock.ManualClock)))) }
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
-			unsafe { err.free() }
+			err.free()
 			free(mc)
 			assert false
 			return
@@ -289,7 +289,7 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 			max_catchup: 2
 			clock:       mc_src
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(sch)
 			mc.destroy()
 			free(mc)

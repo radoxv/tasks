@@ -2,7 +2,6 @@ module schedule
 
 import base.clock
 import base.context as bctx
-import base.errors
 
 struct SchedLawRng {
 mut:
@@ -51,7 +50,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 	mut mc := unsafe { &clock.ManualClock(vcalloc(int(sizeof(clock.ManualClock)))) }
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
-			unsafe { err.free() }
+			err.free()
 			free(mc)
 			assert false
 			return
@@ -75,7 +74,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 			max_catchup: 4
 			clock:       mc_src
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(sch)
 			mc.destroy()
 			free(mc)

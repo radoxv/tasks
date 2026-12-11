@@ -162,7 +162,7 @@ fn test_law_shutdown_conservation() {
 				max_callbacks:  4
 				max_children:   4
 			}) or {
-				unsafe { err.free() }
+				err.free()
 				free(p)
 				assert false
 				return

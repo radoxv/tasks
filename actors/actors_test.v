@@ -12,7 +12,7 @@ fn test_mailbox_bounded_fifo_and_full_non_error() {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity: 2
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(mb)
 			assert false
 			return
@@ -73,7 +73,7 @@ fn test_mailbox_close_rejects_send_and_drains() {
 			capacity:    4
 			zero_on_pop: true
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(mb)
 			assert false
 			return
@@ -130,7 +130,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity: 1
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(mb)
 			assert false
 			return
@@ -149,7 +149,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(cancel)
 			free(ctx)
 			free(bg)
@@ -177,7 +177,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 	mut mc := unsafe { &clock.ManualClock(voidptr(vcalloc(int(sizeof(clock.ManualClock))))) }
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
-			unsafe { err.free() }
+			err.free()
 			free(mc)
 			mb.destroy()
 			free(mb)
@@ -201,7 +201,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 	mut mbg := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
 	unsafe {
 		*mbg = bctx.background_with_clock(mc_src) or {
-			unsafe { err.free() }
+			err.free()
 			free(mbg)
 			mc.destroy()
 			free(mc)
@@ -218,7 +218,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(tcancel)
 			free(tctx)
 			free(mbg)
@@ -309,7 +309,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, actor_fifo_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(a)
 			assert false
 			return
@@ -332,7 +332,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(r)
 			a.destroy()
 			free(voidptr(a))
@@ -381,7 +381,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, actor_fifo_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(a)
 			assert false
 			return
@@ -395,7 +395,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 	mut ref1 := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*ref1 = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(ref1)
 			a.destroy()
 			free(voidptr(a))
@@ -439,7 +439,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 	mut ref2 := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*ref2 = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(ref2)
 			ref1.destroy()
 			free(ref1)
@@ -831,7 +831,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, immediate_gate_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(a))
 			started.destroy()
 			release.destroy()
@@ -859,7 +859,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 	mut r := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(r))
 			a.destroy()
 			started.destroy()
@@ -882,14 +882,19 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 	assert r.try_send(ImmediateMsg{ val: 3 }) or { false }
 	assert r.try_send(ImmediateMsg{ val: 4 }) or { false }
 	sent := u64(4)
-	release.post()
+	t_rel := spawn fn (sem_in &sync.Semaphore) {
+		mut s := unsafe { &sync.Semaphore(sem_in) }
+		time.sleep(10 * time.millisecond)
+		s.post()
+	}(release)
 	a.stop(.immediate) or {
 		unsafe { err.free() }
 		assert false
 	}
+	t_rel.wait()
 	st := a.stats()
 	assert st.status == .stopped
-	assert st.discarded >= 1
+	assert st.discarded == 3
 	assert st.discarded + st.processed + st.failed == sent
 	r.destroy()
 	a.destroy()
@@ -914,7 +919,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, actor_err_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(a))
 			assert false
 			return
@@ -932,7 +937,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(r))
 			a.destroy()
 			free(voidptr(a))
@@ -990,7 +995,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 			}
 			state.val += msg.val
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(a2))
 			started.destroy()
 			release.destroy()
@@ -1018,7 +1023,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 	mut r2 := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r2 = a2.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(r2))
 			a2.destroy()
 			started.destroy()
@@ -1095,7 +1100,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, immediate_gate_handler) or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(a))
 			started.destroy()
 			release.destroy()
@@ -1123,7 +1128,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	mut r := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(r))
 			a.destroy()
 			started.destroy()
@@ -1139,7 +1144,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	mut r_sender := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r_sender = r.clone_handle() or {
-			unsafe { err.free() }
+			err.free()
 			free(voidptr(r_sender))
 			r.destroy()
 			a.destroy()
@@ -1166,11 +1171,16 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	}
 	t := spawn blocked_sender_worker(*r_sender, res)
 	time.sleep(10 * time.millisecond)
-	release.post()
+	t_rel := spawn fn (sem_in &sync.Semaphore) {
+		mut s := unsafe { &sync.Semaphore(sem_in) }
+		time.sleep(10 * time.millisecond)
+		s.post()
+	}(release)
 	a.stop(.immediate) or {
 		unsafe { err.free() }
 		assert false
 	}
+	t_rel.wait()
 	t.wait()
 	assert res.code == err_stale_ref
 	r_sender.destroy()

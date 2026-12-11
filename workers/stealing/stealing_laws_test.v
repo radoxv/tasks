@@ -1,7 +1,6 @@
 module stealing
 
 import base.context as bctx
-import base.errors
 import sync.stdatomic
 import time
 
@@ -105,7 +104,7 @@ fn test_law_single_threaded_deque_refinement() {
 				capacity:     cap
 				max_stealers: 2
 			}) or {
-				unsafe { err.free() }
+				err.free()
 				free(dq)
 				assert false, 'seed=${seed}'
 				return
@@ -171,7 +170,7 @@ fn test_law_multithreaded_chase_lev_conservation() {
 			capacity:     16
 			max_stealers: 3
 		}) or {
-			unsafe { err.free() }
+			err.free()
 			free(dq)
 			assert false
 			return
