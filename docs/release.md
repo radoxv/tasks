@@ -21,5 +21,5 @@
    Never claim hard real-time, functional safety, OS process isolation, or
    native `io_uring` guarantees beyond declared capabilities.
 7. Run `make package` and verify both inner and outer `SHA256SUMS` manifests in
-   `.build/dist` before creating the annotated tag `v0.1.0` and publishing the
+   `.build/dist` before creating the annotated tag `v<version>` and publishing the
    GitHub Release.

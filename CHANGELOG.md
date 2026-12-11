@@ -4,10 +4,11 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
-- Replace `JoinGroup` `on_cancel` parent-bridge workaround with native `base.context.with_cancel(mut parent, ...)` derivation (consumes parent `max_children` instead of `max_callbacks`, preserves parent deadline cause in `jg_cancel_cb`, requires `radoxv/base >= 0.2.2`).
-- Align CI and documentation dependency pin to `radoxv/base@v0.2.2`.
-- Align CI and documentation dependency pin to `radoxv/base@v0.2.1` (upstream TSan fix in `base.context` child release).
-- Enable the 5 new `vlint` `0.3.1` rules in `vlint.toml` (`build-os-suffix-hazard`, `ffi-win-macro-conflict`, `mem-interface-box-leak`, `mem-io-break-hazard`, `mem-struct-ptr-eq-hazard`).
+## 0.1.1 — 2026-12-11
+
+- Replaced the `JoinGroup` `on_cancel` parent-bridge workaround in `tasks.workers.stealing` with native `base.context.with_cancel(mut parent, ...)` derivation (consumes parent `max_children` instead of `max_callbacks`, preserves parent deadline cause in `jg_cancel_cb`, requires `radoxv/base >= 0.2.2`).
+- Aligned CI and documentation dependency pins to `radoxv/base@v0.2.2` (upstream TSan sibling-release fix and two-phase BFS cancellation propagation).
+- Migrated `vlint.toml` to policy schema v2 (`vlint 0.3.2`, all 68 semantic rules active, 0 disabled) and shared org CI defaults.
 
 ## 0.1.0 — 2026-12-11
 
