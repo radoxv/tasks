@@ -417,7 +417,6 @@ mut:
 	cfg             JoinGroupConfig
 	ctx             bctx.Context
 	cancel_h        bctx.Cancel
-	parent_reg      bctx.CancellationRegistration
 	group_id        u64
 	ancestor_ids    [max_worker_group_depth]u64
 	ancestor_len    int
@@ -639,7 +638,6 @@ fn release_join_group_state(mut jg JoinGroupState) {
 		return
 	}
 	mut sched := jg.sched
-	jg.parent_reg.close()
 	jg.cancel_h.close()
 	jg.ctx.destroy()
 	jg.done_sem.destroy()
@@ -1031,32 +1029,13 @@ pub fn (mut s Scheduler) new_join_group(mut parent bctx.Context, cfg JoinGroupCo
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid join group config')
 	}
 	mut st := s.state
-	clk := parent.clock_source()
-	mut root := if clk.domain_id() == 0 {
-		bctx.background()
-	} else {
-		bctx.background_with_clock(clk) or {
-			code := errors.code_of(err)
-			unsafe { err.free() }
-			return map_ctx_err(code)
-		}
-	}
-	ctx_opts := bctx.ContextOptions{
+	ctx, cancel_h := bctx.with_cancel(mut parent, bctx.ContextOptions{
 		max_callbacks: cfg.max_callbacks
 		max_children:  cfg.max_children
-	}
-	ctx, mut cancel_h := if p_dl := parent.deadline_ns() {
-		bctx.with_deadline(mut root, p_dl, ctx_opts) or {
-			code := errors.code_of(err)
-			unsafe { err.free() }
-			return map_ctx_err(code)
-		}
-	} else {
-		bctx.with_cancel(mut root, ctx_opts) or {
-			code := errors.code_of(err)
-			unsafe { err.free() }
-			return map_ctx_err(code)
-		}
+	}) or {
+		code := errors.code_of(err)
+		unsafe { err.free() }
+		return map_ctx_err(code)
 	}
 	mut jg := &JoinGroupState{
 		mtx:       sync.new_mutex()
@@ -1068,21 +1047,6 @@ pub fn (mut s Scheduler) new_join_group(mut parent bctx.Context, cfg JoinGroupCo
 		group_id:  stdatomic.add_u64(&st.next_group_id, 1)
 		ref_count: 1
 	}
-	parent_reg := parent.on_cancel(jg_cancel_cb, voidptr(jg)) or {
-		code := errors.code_of(err)
-		unsafe { err.free() }
-		jg.cancel_h.close()
-		jg.ctx.destroy()
-		jg.done_sem.destroy()
-		jg.mtx.destroy()
-		unsafe {
-			free(jg.done_sem)
-			free(jg.mtx)
-			free(jg)
-		}
-		return map_ctx_err(code)
-	}
-	jg.parent_reg = parent_reg
 	stdatomic.add_u64(&st.ref_count, 1)
 	creator_w := find_worker_index(st)
 	if creator_w >= 0 {
@@ -1317,7 +1281,9 @@ fn jg_cancel_cb(_ int, user_data voidptr) {
 		return
 	}
 	mut jg := unsafe { &JoinGroupState(user_data) }
-	jg.cancel_h.cancel()
+	if jg.ctx.cause_code() == 0 {
+		jg.cancel_h.cancel()
+	}
 }
 
 fn wait_for_group_quiescence(mut jg_st JoinGroupState, w_idx int, mut wait_ctx bctx.Context) {

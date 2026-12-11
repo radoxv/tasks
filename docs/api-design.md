@@ -43,7 +43,7 @@ the library consistently.
    non-blocking (`try_*`), thread counts, lock scopes, buffer pinning, partial
    I/O non-atomicity, and OS backend capabilities (`epoll` vs `portable`,
    `native_io_uring: false`, in-process actor isolation).
-8. **Minimal acyclic dependencies.** Depend solely on `radoxv/base` (`v0.2.1`),
+8. **Minimal acyclic dependencies.** Depend solely on `radoxv/base` (`v0.2.2`),
    `radoxv/memory` (`v0.1.0`), `radoxv/collections` (`v0.1.0`), and audited
    V 0.5.3 `vlib`/OS ABI, verified by `python3 tools/check_imports.py`.
 

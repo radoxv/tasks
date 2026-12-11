@@ -1,7 +1,7 @@
 # Architecture — `radoxv/tasks`
 
 `radoxv/tasks` is a Phase-03 Core/Infra V concurrency, I/O, scheduling, and
-resilience library depending **exclusively** on `radoxv/base` (`v0.2.1`),
+resilience library depending **exclusively** on `radoxv/base` (`v0.2.2`),
 `radoxv/memory` (`v0.1.0`), and `radoxv/collections` (`v0.1.0`) plus pinned
 V 0.5.3 `vlib` and OS/C ABI, with a strictly acyclic import DAG.
 
@@ -64,7 +64,7 @@ radoxv/tasks (Phase 03 — Core / Infra, parallel to codec):
 Sole external runtime dependencies:
   radoxv/collections (v0.1.0)      ──► radoxv/memory, radoxv/base
   radoxv/memory      (v0.1.0)      ──► radoxv/base
-  radoxv/base        (v0.2.1)      ──► vlib only
+  radoxv/base        (v0.2.2)      ──► vlib only
 ```
 
 ### Runtime vs Dev Import Separation

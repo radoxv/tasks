@@ -131,3 +131,9 @@ pub:
    `stop(.cancel_now)`) so `JoinGroup.wait()` / `destroy()` never hangs. Under
    `.fail_fast`, `wait()` propagates the first failing task's code and category;
    under `.collect_all`, `wait()` returns `err_group_failed` (`30211`).
+4. **Native parent context derivation (requires `radoxv/base >= 0.2.2`):**
+   `new_join_group(mut parent, cfg)` derives a native `base.context` child from
+   `parent` via `base.context.with_cancel`, inheriting `parent`'s clock domain,
+   deadline, and cancellation/deadline cause, consuming one slot of `parent`'s
+   `max_children` quota (not `max_callbacks`), and mapping limit exhaustion to
+   `err_context_callbacks_full` (`30214`).
