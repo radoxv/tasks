@@ -13,7 +13,7 @@ VMOD_NAME = re.compile(r"^\s*name:\s*'([^']+)'", re.M)
 
 # Strict per-module allowed runtime imports (Phase 03 Core/Infra DAG):
 # - External runtime dependencies ONLY:
-#   radoxv/base (v0.2.2), radoxv/memory (v0.1.0), radoxv/collections (v0.1.0)
+#   radoxv/base (v0.2.2), radoxv/memory (v0.1.0), radoxv/collections (v0.1.1)
 # - Zero imports of codec, kernels, flow, storage, wire, ai, check, state, drift_v, cpu, data, geometry
 # - Strictly acyclic internal DAG + audited vlib only
 ALLOWED_RUNTIME_IMPORTS = {

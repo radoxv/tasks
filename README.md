@@ -23,7 +23,7 @@ and retry/circuit-breaker/rate-limit/bulkhead primitives.
   (`make tsan`).
 - **Acyclic Phase-03 DAG:** [`radoxv/base`](https://github.com/radoxv/base)
   (`v0.2.2`), [`radoxv/memory`](https://github.com/radoxv/memory) (`v0.1.0`),
-  and [`radoxv/collections`](https://github.com/radoxv/collections) (`v0.1.0`)
+  and [`radoxv/collections`](https://github.com/radoxv/collections) (`v0.1.1`)
   are the **only** external runtime dependencies.
 
 ## Installation
@@ -164,7 +164,7 @@ repository and are intentionally out of scope here.
 Verified baseline: **V 0.5.3** (`.v-version`, `tools/v-commit`),
 **`vlint` 0.3.2** (semantic rules, `vlint.toml` schema v2), and **DRIFT 0.15.0** (`tools/drift/revision`,
 8 contracts / 80 cases). Install `radoxv/base` 0.2.2, `radoxv/memory` 0.1.0,
-and `radoxv/collections` 0.1.0 in `~/.vmodules/` or check them out as siblings.
+and `radoxv/collections` 0.1.1 in `~/.vmodules/` or check them out as siblings.
 
 ```sh
 export V_C_ERROR_BUG_REPORT_DISABLED=1

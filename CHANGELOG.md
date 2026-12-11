@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Align CI and documentation dependency pin to `radoxv/collections` v0.1.1.
+
 ## 0.1.1 — 2026-12-11
 
 - Replaced the `JoinGroup` `on_cancel` parent-bridge workaround in `tasks.workers.stealing` with native `base.context.with_cancel(mut parent, ...)` derivation (consumes parent `max_children` instead of `max_callbacks`, preserves parent deadline cause in `jg_cancel_cb`, requires `radoxv/base >= 0.2.2`).

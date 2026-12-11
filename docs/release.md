@@ -2,7 +2,7 @@
 
 1. Verify pinned V baseline (`.v-version` = `0.5.3`, `tools/v-commit`),
    pinned dependencies in `.github/workflows/ci.yml` (`radoxv/base@v0.2.2:base`,
-   `radoxv/memory@v0.1.0:memory`, `radoxv/collections@v0.1.0:collections`),
+   `radoxv/memory@v0.1.0:memory`, `radoxv/collections@v0.1.1:collections`),
    that shared CI resolves a compatible `vlint` release for schema v2 and
    verifies its archive checksum, and DRIFT revision (`tools/drift/revision`).
 2. Obtain owner approval on `.drift/config.toml` and all 8 contracts in
