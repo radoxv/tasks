@@ -1029,17 +1029,25 @@ pub fn (mut r Reactor) destroy() {
 		return
 	}
 	mut st := r.state
-	r.close()
 	r.state = unsafe { nil }
 	st.mtx.lock()
 	if st.ref_count > 0 {
 		st.ref_count--
 	}
 	should_free := st.ref_count == 0
+	if should_free {
+		st.closed = true
+	}
 	st.mtx.unlock()
 	if !should_free {
 		return
 	}
+	st.wake_mtx.lock()
+	if !st.wake_closed {
+		_ = platform_wake(mut st.backend)
+		st.wake_closed = true
+	}
+	st.wake_mtx.unlock()
 	for {
 		st.mtx.lock()
 		w := st.waiting
@@ -1049,9 +1057,6 @@ pub fn (mut r Reactor) destroy() {
 		}
 		time.sleep(100 * time.microsecond)
 	}
-	st.wake_mtx.lock()
-	st.wake_closed = true
-	st.wake_mtx.unlock()
 	for stdatomic.load_u64(&st.in_flight_wakes) > 0 {
 		time.sleep(100 * time.microsecond)
 	}

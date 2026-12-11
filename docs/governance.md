@@ -1,7 +1,7 @@
 # DRIFT Governance — Owner Activation
 
 Pinned upstream: https://github.com/rad-ox/drift/tree/2d527eae15e500cf60a4269af2bfd74d0adc1a34.
-Schema 0.3; verify CLI release compatibility (`tools/drift/cli-version` = `0.14.1`).
+Schema 0.3; verify CLI release compatibility (`tools/drift/cli-version` = `0.15.0`).
 Bridge and verifier are MIT; CLI binary license is distinct. The mutation gate
 requires the `mutation_attest` capability. The local gate uses the vendored
 bridge (`tools/drift/bridges/drift_v/`), not an upstream checkout.

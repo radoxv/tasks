@@ -1141,3 +1141,49 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 	}
 	s_sub.destroy()
 }
+
+fn test_wheel_scheduler_next_due_ns() {
+	mut mc := clock.new_manual_clock(clock.now_utc(), 500) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	src := mc.monotonic_source() or {
+		errors.destroy_error(err)
+		mc.destroy()
+		assert false
+		return
+	}
+	mut sch := new_wheel_scheduler(WheelSchedulerConfig{
+		max_jobs:    4
+		wheel_slots: 8
+		tick_ns:     10
+		max_catchup: 1
+		clock:       src
+	}) or {
+		errors.destroy_error(err)
+		mc.destroy()
+		assert false
+		return
+	}
+	defer {
+		sch.destroy()
+		mc.destroy()
+	}
+	assert sch.next_due_ns() == none
+	_ = sch.after(50, noop_sched_job, unsafe { nil }) or {
+		errors.destroy_error(err)
+		assert false
+		JobId{}
+	}
+	_ = sch.after(20, noop_sched_job, unsafe { nil }) or {
+		errors.destroy_error(err)
+		assert false
+		JobId{}
+	}
+	due := sch.next_due_ns() or {
+		assert false
+		u64(0)
+	}
+	assert due == 520
+}

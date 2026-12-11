@@ -806,3 +806,81 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 	assert (a1.out_byte == u8(`X`) && a2.out_byte == u8(`Y`))
 		|| (a1.out_byte == u8(`Y`) && a2.out_byte == u8(`X`))
 }
+
+fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
+	mut bg := bctx.background()
+
+	// WriterRef wraps concrete writer without interface boxing and validates bounds.
+	mut mw := MemChunkWriter{
+		max_chunk: 2
+		out:       []u8{cap: 8}
+	}
+	defer {
+		unsafe { mw.out.free() }
+	}
+	mut wr := new_writer_ref(ref_write_cb, voidptr(&mw)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	src := 'hello'.bytes()
+	defer {
+		unsafe { src.free() }
+	}
+	mut prog := TransferProgress{}
+	written := write_all_ctx(mut bg, mut wr, src, mut &prog) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert written == 5 && prog.bytes_written == 5 && mw.out == src
+
+	// LineReader.read_from reads across buffered + underlying chunks until io.Eof.
+	mut mr := MemChunkReader{
+		data:      src
+		max_chunk: 2
+	}
+	mut lr := new_line_reader(LineReaderConfig{
+		buf_size:       4
+		max_line_bytes: 8
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		lr.destroy()
+	}
+	mut out := []u8{len: 3}
+	defer {
+		unsafe { out.free() }
+	}
+	n1 := lr.read_from(mut bg, mut mr, mut out) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert n1 > 0 && n1 <= 3
+
+	// BytePipe.try_write non-blocking admission returns (0, false) when full.
+	mut p := new_byte_pipe(BytePipeConfig{ capacity: 4 }) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		p.destroy()
+	}
+	w1, ok1 := p.try_write(src[..4]) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert ok1 && w1 == 4
+	w2, ok2 := p.try_write(src[..1]) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert !ok2 && w2 == 0
+}

@@ -816,10 +816,23 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 	defer {
 		g_plain_ca.destroy()
 	}
-	_ = g_plain_ca.spawn(plain_err_group_fn, unsafe { nil }) or {
+	mut first_done_sem := sync.new_semaphore()
+	defer {
+		first_done_sem.destroy()
+		unsafe { free(first_done_sem) }
+	}
+	_ = g_plain_ca.spawn(fn (_ &bctx.Context, ud voidptr) ! {
+		mut s := unsafe { &sync.Semaphore(ud) }
+		s.post()
+		return error('plain boom')
+	}, voidptr(first_done_sem)) or {
 		errors.destroy_error(err)
 		assert false
 		return
+	}
+	first_done_sem.wait()
+	for g_plain_ca.report().failed < 1 {
+		time.sleep(100 * time.microsecond)
 	}
 	_ = g_plain_ca.spawn(collect_all_fail_fn, unsafe { nil }) or {
 		errors.destroy_error(err)

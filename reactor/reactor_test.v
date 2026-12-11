@@ -760,4 +760,11 @@ fn test_reactor_timer_bounds_and_plain_completion_error() {
 	assert out[0].kind == .completion
 	assert out[0].error_flag == true
 	assert out[0].completion_error_code != 0
+
+	// clone_handle preserves shared reactor state and wakes cleanly.
+	mut r_clone := r.clone_handle() or { panic(err) }
+	r_clone.wake() or { panic(err) }
+	r_clone.destroy()
+	nw := r.wait_into(mut root, mut out) or { panic(err) }
+	assert nw == 1 && out[0].kind == .wake
 }

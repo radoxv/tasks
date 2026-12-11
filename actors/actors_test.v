@@ -1432,6 +1432,47 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		assert false
 	}
 	assert sup_win2.evaluate_failure(hw2) or { SupervisionDecision.unset } == .restarted_one
+	assert hw2.equals(hw2)
+	assert !hw2.equals(ChildHandle{})
 	sup_win2.destroy()
 	mc.destroy()
+}
+
+fn test_mailbox_receive_blocking_and_canceled() {
+	mut mb := new_mailbox[int](MailboxConfig{ capacity: 2 }) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		mb.destroy()
+	}
+	mut bg := bctx.background()
+	mb.send(mut bg, 42) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	got := mb.receive(mut bg) or {
+		errors.destroy_error(err)
+		assert false
+		0
+	}
+	assert got == 42
+
+	mut cctx, mut ccan := bctx.with_cancel_bounded(mut bg, 4, 4) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		ccan.close()
+		cctx.destroy()
+	}
+	ccan.cancel()
+	if _ := mb.receive(mut cctx) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_canceled
+		errors.destroy_error(err)
+	}
 }

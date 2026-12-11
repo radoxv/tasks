@@ -678,3 +678,108 @@ fn test_limiter_fractional_carry_and_burst_discard() {
 	mc_box.destroy()
 	unsafe { free(mc_box) }
 }
+
+fn advance_limiter_clock_worker(mc_in &bclock.ManualClock) {
+	mut mc := unsafe { &bclock.ManualClock(mc_in) }
+	time.sleep(10 * time.millisecond)
+	mc.advance(200_000_000) or { errors.destroy_error(err) }
+}
+
+fn test_limiter_acquire_waits_validates_and_cancels() {
+	mut z := Limiter{}
+	mut bg := bctx.background()
+	if _ := z.acquire(mut bg, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+
+	mut mc_box := &bclock.ManualClock{}
+	mc_tmp := make_manual_clock(1000)
+	unsafe {
+		*mc_box = mc_tmp
+	}
+	src := mc_box.monotonic_source() or { panic(err) }
+	mut l := new_limiter(LimiterConfig{
+		rate_per_sec: 10
+		burst:        2
+		clock:        src
+		poll_step:    1 * time.millisecond
+	}) or {
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+		panic(err)
+	}
+	defer {
+		l.destroy()
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+	}
+
+	mut uninit_ctx := bctx.Context{}
+	if _ := l.acquire(mut uninit_ctx, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_context
+		errors.destroy_error(err)
+	}
+
+	mut root := bctx.background_with_clock(src) or { panic(err) }
+	if _ := l.acquire(mut root, 0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if _ := l.acquire(mut root, 3) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	l.acquire(mut root, 2) or { panic(err) }
+	assert l.available() == 0
+
+	t_adv := spawn advance_limiter_clock_worker(mc_box)
+	l.acquire(mut root, 2) or { panic(err) }
+	t_adv.wait()
+	assert l.available() == 0
+
+	mut cctx, mut ccan := bctx.with_cancel_bounded(mut root, 4, 4) or { panic(err) }
+	defer {
+		ccan.close()
+		cctx.destroy()
+	}
+	ccan.cancel()
+	if _ := l.acquire(mut cctx, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_canceled
+		errors.destroy_error(err)
+	}
+
+	mut sys_l := new_limiter(LimiterConfig{
+		rate_per_sec: 1
+		burst:        1
+		clock:        bctx.system_monotonic_source()
+		poll_step:    2 * time.millisecond
+	}) or { panic(err) }
+	defer {
+		sys_l.destroy()
+	}
+	sys_l.acquire(mut bg, 1) or { panic(err) }
+	mut dctx, mut dcan := bctx.with_timeout_bounded(mut bg, 12 * time.millisecond, 4,
+		4) or { panic(err) }
+	defer {
+		dcan.close()
+		dctx.destroy()
+	}
+	if _ := sys_l.acquire(mut dctx, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_deadline_exceeded
+		errors.destroy_error(err)
+	}
+}

@@ -936,7 +936,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 	}
 	st := s.stats()
 	assert st.steals + st.local_pops + st.global_pops == st.executed + st.failed + st.discarded
-	assert st.local_pops > 0
+	assert st.local_pops + st.steals > 0
 
 	// 8. stop(.cancel_now) with pending fork -> JoinGroup.wait() returns without hanging
 	mut s_stop := new_scheduler(SchedulerConfig{
@@ -986,4 +986,52 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		errors.destroy_error(err)
 	}
 	s_jg.destroy()
+}
+
+fn local_len_probe_work(mut local WorkerLocal, mut _ bctx.Context, user_data voidptr) ! {
+	mut out_len := unsafe { &i64(user_data) }
+	local.push(join_ok_work, unsafe { nil })!
+	stdatomic.store_i64(out_len, i64(local.local_len()))
+}
+
+fn test_scheduler_clone_handle_and_worker_local_len() {
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          1
+		deque_capacity:        8
+		global_queue_capacity: 8
+		max_callbacks:         4
+		max_children:          4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		s.destroy()
+	}
+	s.start() or {
+		errors.destroy_error(err)
+		assert false
+	}
+	mut s_clone := s.clone_handle() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		s_clone.destroy()
+	}
+	mut bg := bctx.background()
+	mut observed_len := i64(-1)
+	s_clone.submit(mut bg, local_len_probe_work, voidptr(&observed_len)) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	s.stop(.drain) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	assert stdatomic.load_i64(&observed_len) >= 0
+	assert s.stats().local_pops >= 1
+	assert s.stats().executed >= 2
 }

@@ -418,6 +418,8 @@ mut:
 	ctx             bctx.Context
 	cancel_h        bctx.Cancel
 	group_id        u64
+	ancestor_ids    [max_worker_group_depth]u64
+	ancestor_len    int
 	admitted        int
 	pending         int
 	has_first_error bool
@@ -726,12 +728,22 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 		finish_group_task(t.group, true, false, 0, .internal)
 		return
 	}
-	mut pushed_group := false
+	prev_depth := st.worker_group_depths[w_idx]
+	if t.group != unsafe { nil } {
+		jg_anc := unsafe { &JoinGroupState(t.group) }
+		for ai := 0; ai < jg_anc.ancestor_len && st.worker_group_depths[w_idx] < max_worker_group_depth; ai++ {
+			aid := jg_anc.ancestor_ids[ai]
+			if !worker_in_group_stack(st, w_idx, aid) {
+				d := st.worker_group_depths[w_idx]
+				st.worker_group_stacks[w_idx][d] = aid
+				st.worker_group_depths[w_idx] = d + 1
+			}
+		}
+	}
 	if t.group_id != 0 && st.worker_group_depths[w_idx] < max_worker_group_depth {
 		d := st.worker_group_depths[w_idx]
 		st.worker_group_stacks[w_idx][d] = t.group_id
 		st.worker_group_depths[w_idx] = d + 1
-		pushed_group = true
 	}
 	mut local := &WorkerLocal{
 		state:           st
@@ -748,9 +760,7 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 			code := if raw_code == 0 { err_group_failed } else { raw_code }
 			cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
 			stdatomic.add_u64(&st.failed, 1)
-			if pushed_group {
-				st.worker_group_depths[w_idx]--
-			}
+			st.worker_group_depths[w_idx] = prev_depth
 			unsafe { free(local) }
 			finish_group_task(t.group, false, true, code, cat)
 			return
@@ -763,18 +773,14 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 			code := if raw_code == 0 { err_group_failed } else { raw_code }
 			cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
 			stdatomic.add_u64(&st.failed, 1)
-			if pushed_group {
-				st.worker_group_depths[w_idx]--
-			}
+			st.worker_group_depths[w_idx] = prev_depth
 			unsafe { free(local) }
 			finish_group_task(t.group, false, true, code, cat)
 			return
 		}
 	}
 	stdatomic.add_u64(&st.executed, 1)
-	if pushed_group {
-		st.worker_group_depths[w_idx]--
-	}
+	st.worker_group_depths[w_idx] = prev_depth
 	unsafe { free(local) }
 	finish_group_task(t.group, false, false, 0, .internal)
 }
@@ -1040,6 +1046,15 @@ pub fn (mut s Scheduler) new_join_group(mut parent bctx.Context, cfg JoinGroupCo
 		group_id:  stdatomic.add_u64(&st.next_group_id, 1)
 		ref_count: 1
 	}
+	creator_w := find_worker_index(st)
+	if creator_w >= 0 {
+		cdepth := st.worker_group_depths[creator_w]
+		limit := if cdepth < max_worker_group_depth { cdepth } else { max_worker_group_depth }
+		for i := 0; i < limit; i++ {
+			jg.ancestor_ids[i] = st.worker_group_stacks[creator_w][i]
+		}
+		jg.ancestor_len = limit
+	}
 	st.mtx.lock()
 	already_cancel := stdatomic.load_u64(&st.cancel_now) == 1
 	if !already_cancel {
@@ -1135,7 +1150,7 @@ pub fn (mut l WorkerLocal) push(work StealWorkFn, user_data voidptr) ! {
 		return errors.new_literal(err_invalid_input, .invalid_input, 'nil work callback')
 	}
 	mut st := l.state
-	if stdatomic.load_u64(&st.closed_flag) == 1 {
+	if stdatomic.load_u64(&st.cancel_now) == 1 {
 		return errors.new_literal(err_closed, .closed, 'scheduler is closed')
 	}
 	pushed := st.deques[l.worker_idx].try_push_bottom(StealTask{

@@ -4,6 +4,10 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.1.0 — 2026-12-11
+
+Initial open-source release under the MIT License.
+
 - `tasks`: structured concurrency root module with `Scope` (structured parent), single-value `Task[T]`, bounded `TaskGroup`, explicit `ErrorPolicy` (`.fail_fast` / `.collect_all`), cooperative `base.context` cancellation, and zero-orphan thread join on teardown.
 - `tasks.workers`: bounded worker `Pool` with explicit `start()`/`stop(ShutdownMode)` lifecycle, backpressure (`try_submit` / `submit`), nested-pool deadlock detection (`err_nested_deadlock`), disjoint `compute_partitions_into`, `for_each`, order-preserving `map_into[I, O]`, and consistent `WorkerStats` (including `discarded`).
 - `tasks.workers.stealing`: lock-free bounded Chase-Lev `WorkDeque[T]` (atomic slot-index ring + single-popper ABA-free tagged free-slot stack with explicit `max_stealers` slot headroom), `WorkStealer[T]`, `WorkerLocal`, work-stealing `Scheduler`, and fork/join `JoinGroup` with helping wait and self-wait rejection.

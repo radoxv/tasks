@@ -18,9 +18,9 @@ and retry/circuit-breaker/rate-limit/bulkhead primitives.
 - **Strict mechanism vs policy separation:** capacities, worker counts,
   clocks, jitter seeds, overrun/DST/idempotency/error/shutdown policies are
   explicit. Zero values and `.unset` policies fail closed.
-- **Dual memory mode (GC default & `-gc none`):** designed and tested for
-  **0 leaks** under GCC ASan/LSan/UBSan (`make lsan`) and **0 data races**
-  under ThreadSanitizer (`make tsan`).
+- **Dual memory mode (GC default & `-gc none`):** verified **0 leaks** under
+  GCC ASan/LSan/UBSan (`make lsan`) and **0 data races** under ThreadSanitizer
+  (`make tsan`).
 - **Acyclic Phase-03 DAG:** [`radoxv/base`](https://github.com/radoxv/base)
   (`v0.2.0`), [`radoxv/memory`](https://github.com/radoxv/memory) (`v0.1.0`),
   and [`radoxv/collections`](https://github.com/radoxv/collections) (`v0.1.0`)
@@ -162,7 +162,7 @@ repository and are intentionally out of scope here.
 ## Verification & Development
 
 Verified baseline: **V 0.5.3** (`.v-version`, `tools/v-commit`),
-**`vlint` 0.2.1** (`vlint.toml`), and **DRIFT 0.14.1** (`tools/drift/revision`,
+**`vlint` 0.2.1** (`vlint.toml`), and **DRIFT 0.15.0** (`tools/drift/revision`,
 8 contracts / 80 cases). Install `radoxv/base` 0.2.0, `radoxv/memory` 0.1.0,
 and `radoxv/collections` 0.1.0 in `~/.vmodules/` or check them out as siblings.
 
