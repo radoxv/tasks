@@ -38,7 +38,7 @@ fn test_law_partition_disjointness_and_exact_coverage() {
 		needed := if total_len == 0 { 0 } else { (total_len - 1) / chunk_size + 1 }
 		mut parts := []Partition{len: needed + 1, cap: needed + 1}
 		n := compute_partitions_into(total_len, chunk_size, mut parts) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false, 'seed=${seed} trial=${trial}'
 			unsafe { parts.free() }
 			return
@@ -94,12 +94,12 @@ fn test_law_map_into_order_preserving_refinement() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 		p.start() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			p.destroy()
 			assert false
 			return
@@ -121,7 +121,7 @@ fn test_law_map_into_order_preserving_refinement() {
 				max_callbacks: 4
 				max_children:  4
 			}, inp, mut out, law_transform, unsafe { nil }) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				unsafe {
 					inp.free()
 					out.free()
@@ -139,7 +139,7 @@ fn test_law_map_into_order_preserving_refinement() {
 			}
 		}
 		p.stop(.drain) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 		}
 		p.destroy()
@@ -162,14 +162,14 @@ fn test_law_shutdown_conservation() {
 				max_callbacks:  4
 				max_children:   4
 			}) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				free(p)
 				assert false
 				return
 			}
 		}
 		p.start() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			p.destroy()
 			unsafe { free(p) }
 			assert false
@@ -181,7 +181,7 @@ fn test_law_shutdown_conservation() {
 		for i := 0; i < n_jobs; i++ {
 			if (i % 5) == 0 {
 				pushed := p.try_submit(law_fail_work, unsafe { nil }) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					false
 				}
 				if pushed {
@@ -190,7 +190,7 @@ fn test_law_shutdown_conservation() {
 				}
 			} else {
 				pushed := p.try_submit(law_inc_work, voidptr(ran)) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					false
 				}
 				if pushed {
@@ -200,7 +200,7 @@ fn test_law_shutdown_conservation() {
 		}
 		mode := if use_cancel { ShutdownMode.cancel_now } else { ShutdownMode.drain }
 		p.stop(mode) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			p.destroy()
 			unsafe {
 				free(ran)

@@ -388,7 +388,7 @@ fn bulkhead_contention_worker(bh_ptr &Bulkhead, iters int, active_cnt &u64, max_
 	mut ctx := bctx.background()
 	for _ in 0 .. iters {
 		mut p := bh.acquire(mut ctx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			continue
 		}
 		cur := stdatomic.add_u64(active_cnt, 1)

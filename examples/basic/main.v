@@ -375,7 +375,7 @@ fn demo_resilience_limiter(src bctx.MonotonicClockRef) bool {
 		clock:        src
 		poll_step:    time.millisecond
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe { free(lim_box) }
 		return false
 	}
@@ -383,7 +383,7 @@ fn demo_resilience_limiter(src bctx.MonotonicClockRef) bool {
 		*lim_box = lim_tmp
 	}
 	ok := lim_box.try_acquire(2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		lim_box.destroy()
 		unsafe { free(lim_box) }
 		return false

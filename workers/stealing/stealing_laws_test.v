@@ -105,7 +105,7 @@ fn test_law_single_threaded_deque_refinement() {
 				capacity:     cap
 				max_stealers: 2
 			}) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				free(dq)
 				assert false, 'seed=${seed}'
 				return
@@ -119,7 +119,7 @@ fn test_law_single_threaded_deque_refinement() {
 			if op == 0 {
 				val := int(rng.next_u32() % 10000)
 				pushed := dq.try_push_bottom(val) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					assert false
 					false
 				}
@@ -171,7 +171,7 @@ fn test_law_multithreaded_chase_lev_conservation() {
 			capacity:     16
 			max_stealers: 3
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(dq)
 			assert false
 			return
@@ -194,7 +194,7 @@ fn test_law_multithreaded_chase_lev_conservation() {
 	mut args := []ConsThiefArg{cap: 3}
 	for _ in 0 .. 3 {
 		st := dq.clone_stealer() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -212,7 +212,7 @@ fn test_law_multithreaded_chase_lev_conservation() {
 	for i := 0; i < n_tokens; i++ {
 		for {
 			pushed := dq.try_push_bottom(i) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				false
 			}
 			if pushed {
@@ -258,12 +258,12 @@ fn test_law_fork_join_completeness_and_helping_wait() {
 			max_callbacks:         8
 			max_children:          8
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 		s.start() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			s.destroy()
 			assert false
 			return
@@ -275,7 +275,7 @@ fn test_law_fork_join_completeness_and_helping_wait() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			s.destroy()
 			assert false
 			return
@@ -287,14 +287,14 @@ fn test_law_fork_join_completeness_and_helping_wait() {
 			res:   &res
 		}
 		jg.fork(par_fib_task, voidptr(&root)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			jg.destroy()
 			s.destroy()
 			assert false
 			return
 		}
 		jg.wait(mut ctx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			jg.destroy()
 			s.destroy()
 			assert false
@@ -303,7 +303,7 @@ fn test_law_fork_join_completeness_and_helping_wait() {
 		assert res == seq_fib(8)
 		jg.destroy()
 		s.stop(.drain) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 		}
 		s.destroy()

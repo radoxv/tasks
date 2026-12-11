@@ -270,7 +270,13 @@ fn retry_run_impl[T](mut ctx bctx.Context, policy RetryPolicy, has_budget bool, 
 		if stats != unsafe { nil } {
 			stats.attempts = attempt
 		}
-		val := op(mut ctx, attempt, op_data) or {
+		if val := op(mut ctx, attempt, op_data) {
+			return RetryOutcome[T]{
+				value:          val
+				attempts:       attempt
+				total_delay_ns: total_delay
+			}
+		} else {
 			if is_non_retryable_context_error(&ctx, err) || attempt >= policy.max_attempts {
 				return err
 			}
@@ -282,7 +288,7 @@ fn retry_run_impl[T](mut ctx bctx.Context, policy RetryPolicy, has_budget bool, 
 			if has_budget {
 				acquired := budget.try_acquire(1) or {
 					code := errors.code_of(err)
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					if code == resources.err_uninitialized {
 						return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized retry budget')
 					}
@@ -303,11 +309,6 @@ fn retry_run_impl[T](mut ctx bctx.Context, policy RetryPolicy, has_budget bool, 
 				stats.total_delay_ns = total_delay
 			}
 			continue
-		}
-		return RetryOutcome[T]{
-			value:          val
-			attempts:       attempt
-			total_delay_ns: total_delay
 		}
 	}
 	return errors.new_literal(err_invalid_config, .internal, 'unreachable retry exit')
@@ -479,7 +480,7 @@ fn (st &BreakerInternal) count_half_open_in_flight() u32 {
 
 fn (mut st BreakerInternal) clear_half_open_probes() {
 	for i := 0; i < int(st.cfg.half_open_max_probes); i++ {
-		st.half_open_probes.set(i, HalfOpenProbeEntry{}) or { errors.destroy_error(err) }
+		st.half_open_probes.set(i, HalfOpenProbeEntry{}) or { unsafe { err.free() } }
 	}
 }
 
@@ -494,19 +495,19 @@ fn (mut st BreakerInternal) insert_closed_probe(pid u64) ! {
 fn (mut st BreakerInternal) remove_closed_probe(pid u64) bool {
 	for i := 0; i < st.closed_active_len; i++ {
 		val := st.closed_probes.at(i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			continue
 		}
 		if val == pid {
 			last_idx := st.closed_active_len - 1
 			if i != last_idx {
 				last_val := st.closed_probes.at(last_idx) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					u64(0)
 				}
-				st.closed_probes.set(i, last_val) or { errors.destroy_error(err) }
+				st.closed_probes.set(i, last_val) or { unsafe { err.free() } }
 			}
-			st.closed_probes.set(last_idx, 0) or { errors.destroy_error(err) }
+			st.closed_probes.set(last_idx, 0) or { unsafe { err.free() } }
 			st.closed_active_len--
 			return true
 		}
@@ -542,12 +543,12 @@ pub fn (mut b Breaker) allow() !BreakerProbe {
 		mut in_flight := u32(0)
 		for i := 0; i < int(st.cfg.half_open_max_probes); i++ {
 			mut p := st.half_open_probes.at(i) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				continue
 			}
 			if p.active && now_ns >= p.started_ns && now_ns - p.started_ns >= st.cfg.probe_timeout_ns {
 				p.active = false
-				st.half_open_probes.set(i, p) or { errors.destroy_error(err) }
+				st.half_open_probes.set(i, p) or { unsafe { err.free() } }
 			}
 			if p.active {
 				in_flight++
@@ -601,13 +602,13 @@ fn (mut st BreakerInternal) consume_probe_locked(mut probe BreakerProbe) ! {
 		mut found := -1
 		for i := 0; i < int(st.cfg.half_open_max_probes); i++ {
 			p := st.half_open_probes.at(i) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				continue
 			}
 			if p.active && p.probe_id == probe.probe_id && p.epoch == probe.epoch {
 				if now_ns >= p.started_ns && now_ns - p.started_ns >= st.cfg.probe_timeout_ns {
 					st.half_open_probes.set(i, HalfOpenProbeEntry{}) or {
-						errors.destroy_error(err)
+						unsafe { err.free() }
 					}
 					return errors.new_literal(err_invalid_probe, .conflict, 'half-open probe expired')
 				}
@@ -618,7 +619,7 @@ fn (mut st BreakerInternal) consume_probe_locked(mut probe BreakerProbe) ! {
 		if found < 0 {
 			return errors.new_literal(err_invalid_probe, .conflict, 'half-open probe expired or already consumed')
 		}
-		st.half_open_probes.set(found, HalfOpenProbeEntry{}) or { errors.destroy_error(err) }
+		st.half_open_probes.set(found, HalfOpenProbeEntry{}) or { unsafe { err.free() } }
 	} else {
 		if !st.remove_closed_probe(probe.probe_id) {
 			return errors.new_literal(err_invalid_probe, .conflict, 'breaker probe already consumed')
@@ -697,11 +698,11 @@ pub fn (mut b Breaker) cancel_probe(mut probe BreakerProbe) {
 		if probe.is_half_open {
 			for i := 0; i < int(st.cfg.half_open_max_probes); i++ {
 				p := st.half_open_probes.at(i) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					continue
 				}
 				if p.active && p.probe_id == probe.probe_id && p.epoch == probe.epoch {
-					st.half_open_probes.set(i, HalfOpenProbeEntry{}) or { errors.destroy_error(err) }
+					st.half_open_probes.set(i, HalfOpenProbeEntry{}) or { unsafe { err.free() } }
 					break
 				}
 			}
@@ -1192,16 +1193,16 @@ pub fn (mut b Bulkhead) try_acquire() !(BulkheadPermit, bool) {
 
 fn (mut st BulkheadInternal) push_waiter_locked(w &BulkheadWaiter) {
 	idx := (st.waiters_head + st.waiters_len) % st.cfg.max_waiters
-	st.waiters.set(idx, unsafe { w }) or { errors.destroy_error(err) }
+	st.waiters.set(idx, unsafe { w }) or { unsafe { err.free() } }
 	st.waiters_len++
 }
 
 fn (mut st BulkheadInternal) pop_waiter_locked() &BulkheadWaiter {
 	w := st.waiters.at(st.waiters_head) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return unsafe { nil }
 	}
-	st.waiters.set(st.waiters_head, unsafe { nil }) or { errors.destroy_error(err) }
+	st.waiters.set(st.waiters_head, unsafe { nil }) or { unsafe { err.free() } }
 	st.waiters_head = (st.waiters_head + 1) % st.cfg.max_waiters
 	st.waiters_len--
 	return w
@@ -1215,7 +1216,7 @@ fn (mut st BulkheadInternal) remove_waiter_locked(target &BulkheadWaiter) {
 	for i := 0; i < st.waiters_len; i++ {
 		idx := (st.waiters_head + i) % st.cfg.max_waiters
 		w := st.waiters.at(idx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			continue
 		}
 		if w == target {
@@ -1230,13 +1231,13 @@ fn (mut st BulkheadInternal) remove_waiter_locked(target &BulkheadWaiter) {
 		dst_idx := (st.waiters_head + i) % st.cfg.max_waiters
 		src_idx := (st.waiters_head + i + 1) % st.cfg.max_waiters
 		nxt := st.waiters.at(src_idx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			unsafe { nil }
 		}
-		st.waiters.set(dst_idx, nxt) or { errors.destroy_error(err) }
+		st.waiters.set(dst_idx, nxt) or { unsafe { err.free() } }
 	}
 	last_idx := (st.waiters_head + st.waiters_len - 1) % st.cfg.max_waiters
-	st.waiters.set(last_idx, unsafe { nil }) or { errors.destroy_error(err) }
+	st.waiters.set(last_idx, unsafe { nil }) or { unsafe { err.free() } }
 	st.waiters_len--
 	unsafe {
 		mut t := &BulkheadWaiter(target)
@@ -1323,7 +1324,7 @@ pub fn (mut b Bulkhead) acquire(mut ctx bctx.Context) !BulkheadPermit {
 	st.mtx.unlock()
 
 	mut reg := ctx.on_cancel(bulkhead_cancel_cb, voidptr(w)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		st.mtx.lock()
 		if w.granted {
 			st.forward_grant_locked()

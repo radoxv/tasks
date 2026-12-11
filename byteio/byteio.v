@@ -154,7 +154,7 @@ fn check_ctx(ctx &bctx.Context) ! {
 	}
 	ctx.check() or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 }
@@ -217,7 +217,7 @@ pub fn copy_bounded_ctx[R, W](mut ctx bctx.Context, mut dst W, mut src R, opts C
 		return errors.new_literal(err_invalid_config, .invalid_input, 'copy buf_size must be positive')
 	}
 	opts.max_bytes.validate() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid copy max_bytes limit')
 	}
 	mut buf := []u8{len: opts.buf_size}
@@ -830,7 +830,7 @@ pub fn new_byte_pipe(cfg BytePipeConfig) !BytePipe {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'pipe capacity must be positive')
 	}
 	_ = memory.checked_mul_u64(u64(cfg.capacity), 1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'pipe capacity overflow')
 	}
 	raw := unsafe { vcalloc(cfg.capacity) }
@@ -962,7 +962,7 @@ pub fn (mut p BytePipe) read_ctx(mut ctx bctx.Context, mut buf []u8) !int {
 	}
 	mut reg := ctx.on_cancel(pipe_cancel_wake_cb, voidptr(w)) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sem.destroy()
 		unsafe {
 			free(sem)
@@ -1086,7 +1086,7 @@ pub fn (mut p BytePipe) write_ctx(mut ctx bctx.Context, buf []u8) !int {
 	}
 	mut reg := ctx.on_cancel(pipe_cancel_wake_cb, voidptr(w)) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sem.destroy()
 		unsafe {
 			free(sem)

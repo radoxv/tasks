@@ -242,7 +242,7 @@ fn pool_worker_entry(st_in &PoolState, worker_idx int) {
 	st.start_sem.post()
 
 	mut q := st.q.clone_handle() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		st.tid_mtx.lock()
 		st.worker_tids[worker_idx] = 0
 		st.tid_mtx.unlock()
@@ -258,7 +258,7 @@ fn pool_worker_entry(st_in &PoolState, worker_idx int) {
 	mut pop_ctx := bctx.background()
 	for {
 		job := q.pop(mut pop_ctx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			break
 		}
 		if stdatomic.load_u64(&st.cancel_now) == 1 {
@@ -268,42 +268,43 @@ fn pool_worker_entry(st_in &PoolState, worker_idx int) {
 		}
 		stdatomic.add_u64(&st.active_count, 1)
 		if job.kind == .work {
-			job.work(mut st.ctx, job.user_data) or {
+			if _ := job.work(mut st.ctx, job.user_data) {
+				stdatomic.add_u64(&st.completed, 1)
+			} else {
 				errors.destroy_error(err)
 				stdatomic.add_u64(&st.failed, 1)
-				stdatomic.sub_u64(&st.active_count, 1)
-				continue
 			}
-			stdatomic.add_u64(&st.completed, 1)
 		} else {
+			mut chunk_ok := false
+			mut raw_code := 0
+			mut raw_cat := errors.Code.internal
 			if job.batch != unsafe { nil } {
 				mut bs := unsafe { &BatchState(job.batch) }
-				job.chunk_work(mut bs.ctx, job.part, job.user_data) or {
-					raw_code := errors.code_of(err)
-					raw_cat := errors.category_of(err)
+				if _ := job.chunk_work(mut bs.ctx, job.part, job.user_data) {
+					chunk_ok = true
+				} else {
+					raw_code = errors.code_of(err)
+					raw_cat = errors.category_of(err)
 					errors.destroy_error(err)
-					code := if raw_code == 0 { err_batch_failed } else { raw_code }
-					cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
-					stdatomic.add_u64(&st.failed, 1)
-					finish_batch_chunk(job.batch, false, true, code, cat)
-					stdatomic.sub_u64(&st.active_count, 1)
-					continue
 				}
 			} else {
-				job.chunk_work(mut st.ctx, job.part, job.user_data) or {
-					raw_code := errors.code_of(err)
-					raw_cat := errors.category_of(err)
+				if _ := job.chunk_work(mut st.ctx, job.part, job.user_data) {
+					chunk_ok = true
+				} else {
+					raw_code = errors.code_of(err)
+					raw_cat = errors.category_of(err)
 					errors.destroy_error(err)
-					code := if raw_code == 0 { err_batch_failed } else { raw_code }
-					cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
-					stdatomic.add_u64(&st.failed, 1)
-					finish_batch_chunk(job.batch, false, true, code, cat)
-					stdatomic.sub_u64(&st.active_count, 1)
-					continue
 				}
 			}
-			stdatomic.add_u64(&st.completed, 1)
-			finish_batch_chunk(job.batch, false, false, 0, .internal)
+			if chunk_ok {
+				stdatomic.add_u64(&st.completed, 1)
+				finish_batch_chunk(job.batch, false, false, 0, .internal)
+			} else {
+				code := if raw_code == 0 { err_batch_failed } else { raw_code }
+				cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
+				stdatomic.add_u64(&st.failed, 1)
+				finish_batch_chunk(job.batch, false, true, code, cat)
+			}
 		}
 		stdatomic.sub_u64(&st.active_count, 1)
 	}
@@ -318,7 +319,7 @@ pub fn new_pool(cfg PoolConfig) !Pool {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'worker_count exceeds array metadata capacity')
 	}
 	_ = memory.checked_mul_u64(u64(cfg.worker_count), u64(sizeof(voidptr))) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'worker_count overflow')
 	}
 	mut bg := bctx.background()
@@ -327,7 +328,7 @@ pub fn new_pool(cfg PoolConfig) !Pool {
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	q := queue.new_queue[PoolJob](queue.QueueConfig{
@@ -335,7 +336,7 @@ pub fn new_pool(cfg PoolConfig) !Pool {
 		zero_on_pop: cfg.zero_on_pop
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mut c_h := cancel_h
 		c_h.close()
 		mut c_ctx := ctx
@@ -459,7 +460,7 @@ pub fn (mut p Pool) try_submit(work WorkFn, user_data voidptr) !bool {
 		user_data: user_data
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		st.mtx.unlock()
 		return map_queue_err(code)
 	}
@@ -505,7 +506,7 @@ pub fn (mut p Pool) submit(mut ctx bctx.Context, work WorkFn, user_data voidptr)
 		user_data: user_data
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_queue_err(code)
 	}
 	stdatomic.add_u64(&st.submitted, 1)
@@ -567,7 +568,7 @@ pub fn (mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len 
 
 	ctx.check() or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	if total_len == 0 {
@@ -581,7 +582,7 @@ pub fn (mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len 
 		max_children:  opts.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	mut bs := &BatchState{
@@ -652,7 +653,7 @@ pub fn (mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len 
 			batch:      bs
 		}) or {
 			code := errors.code_of(err)
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			bs.mtx.lock()
 			bs.pending--
 			bs.mtx.unlock()

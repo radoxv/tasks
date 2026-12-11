@@ -147,7 +147,7 @@ fn test_scope_zero_value_and_validation() {
 fn test_scope_cancel_propagation_and_deadline_clamp() {
 	mut root := bctx.background()
 	mut parent := new_scope(mut root, ScopeConfig{ max_callbacks: 4, max_children: 4 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -155,7 +155,7 @@ fn test_scope_cancel_propagation_and_deadline_clamp() {
 		parent.destroy()
 	}
 	mut child := parent.child(ScopeConfig{ max_callbacks: 4, max_children: 4 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -179,7 +179,7 @@ fn test_scope_cancel_propagation_and_deadline_clamp() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -187,7 +187,7 @@ fn test_scope_cancel_propagation_and_deadline_clamp() {
 		p_dl.destroy()
 	}
 	mut c_ctx, mut c_cancel := p_dl.derive_context(ScopeConfig{ max_callbacks: 2, max_children: 2 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -221,7 +221,7 @@ fn test_task_spawn_wait_single_consumption_and_error() {
 	mut val := 42
 	mut t := spawn_task[int](mut bg, TaskConfig{ max_callbacks: 4, max_children: 4 },
 		simple_val_task_fn, voidptr(&val)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -229,7 +229,7 @@ fn test_task_spawn_wait_single_consumption_and_error() {
 		t.destroy()
 	}
 	res := t.wait(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -253,7 +253,7 @@ fn test_task_spawn_wait_single_consumption_and_error() {
 
 	mut et := spawn_task[int](mut bg, TaskConfig{ max_callbacks: 2, max_children: 2 },
 		err_task_fn, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -287,7 +287,7 @@ fn test_task_wait_canceled_context_and_clean_destroy() {
 	}
 	mut t := spawn_task[int](mut bg, TaskConfig{ max_callbacks: 4, max_children: 4 },
 		barrier_task_fn, voidptr(&data)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -297,7 +297,7 @@ fn test_task_wait_canceled_context_and_clean_destroy() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		t.destroy()
 		assert false
 		return
@@ -331,7 +331,7 @@ fn test_group_bounded_concurrency_and_join_all() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -347,7 +347,7 @@ fn test_group_bounded_concurrency_and_join_all() {
 	}
 	for _ in 0 .. 6 {
 		_ = g.spawn(conc_group_fn, voidptr(&data)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -359,7 +359,7 @@ fn test_group_bounded_concurrency_and_join_all() {
 		errors.destroy_error(err)
 	}
 	rep := g.wait(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -388,7 +388,7 @@ fn test_group_fail_fast_and_collect_all() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -405,12 +405,12 @@ fn test_group_fail_fast_and_collect_all() {
 		fail_code:   91001
 	}
 	_ = ff.spawn(fail_fast_sibling_fn, voidptr(&fdata)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ = ff.spawn(fail_fast_first_fn, voidptr(&fdata)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -431,7 +431,7 @@ fn test_group_fail_fast_and_collect_all() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -440,7 +440,7 @@ fn test_group_fail_fast_and_collect_all() {
 	}
 	for _ in 0 .. 5 {
 		_ = ca.spawn(collect_all_fail_fn, unsafe { nil }) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -551,7 +551,7 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 	}
 	mut t := spawn_task[int](mut bg, TaskConfig{ max_callbacks: 4, max_children: 4 },
 		barrier_task_fn, voidptr(data)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -562,7 +562,7 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 
 	// try_take while running must return (0, false) without consuming.
 	tt_val, tt_ok := t.try_take() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -574,7 +574,7 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -606,7 +606,7 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -628,7 +628,7 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 		time.sleep(2 * time.millisecond)
 	}
 	tk_val, tk_ok := t.try_take() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -655,7 +655,7 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 	}
 	mut t2 := spawn_task[int](mut bg, TaskConfig{ max_callbacks: 4, max_children: 4 },
 		barrier_task_fn, voidptr(data2)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -676,12 +676,12 @@ fn test_task_mid_wait_cancel_timeout_try_take_and_status() {
 fn test_scope_manual_clock_expiry_and_group_hardening() {
 	// Scope expiry with ManualClock -> err_deadline_exceeded / .timeout.
 	wall := bclock.new_timestamp(0, 0, 0, .utc_z, 0, .manual) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut mc := bclock.new_manual_clock(wall, 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -689,12 +689,12 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		mc.destroy()
 	}
 	src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut root := bctx.background_with_clock(src) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -702,7 +702,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -711,7 +711,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 	}
 	assert sc.cause_code() == 0
 	mc.advance(30 * time.millisecond) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -734,7 +734,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -743,7 +743,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 	}
 	mut saw_to := i64(0)
 	_ = g_to.spawn(long_cancelable_group_fn, voidptr(&saw_to)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -751,7 +751,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -778,7 +778,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -786,7 +786,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		g_plain.destroy()
 	}
 	_ = g_plain.spawn(plain_err_group_fn, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -809,7 +809,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -826,7 +826,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		s.post()
 		return error('plain boom')
 	}, voidptr(first_done_sem)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -835,7 +835,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		time.sleep(100 * time.microsecond)
 	}
 	_ = g_plain_ca.spawn(collect_all_fail_fn, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -858,7 +858,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -866,7 +866,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		g_err.destroy()
 	}
 	_ = g_err.spawn(collect_all_fail_fn, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -895,7 +895,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -904,7 +904,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 	}
 	mut saw_can := i64(0)
 	_ = g_can.spawn(long_cancelable_group_fn, voidptr(&saw_can)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -913,7 +913,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -939,7 +939,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		max_callbacks:   4
 		max_children:    4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -965,12 +965,12 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 		mtx:         b_mtx
 	}
 	_ = g_conc.spawn(two_party_barrier_fn, voidptr(&bdata)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ = g_conc.spawn(two_party_barrier_fn, voidptr(&bdata)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -979,7 +979,7 @@ fn test_scope_manual_clock_expiry_and_group_hardening() {
 	release_sem.post()
 	release_sem.post()
 	rep_c := g_conc.wait(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}

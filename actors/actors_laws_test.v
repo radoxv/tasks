@@ -38,17 +38,17 @@ fn test_law_single_writer_fifo_refinement() {
 		max_children:     4
 		on_handler_error: .continue_running
 	}, LawState{ val: 1 }, law_fifo_handler) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut r := a.actor_ref() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -58,18 +58,18 @@ fn test_law_single_writer_fifo_refinement() {
 		m := rng.next_in(97) + 1
 		expected = expected * 131 + m
 		r.send(mut bg, m) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 	}
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	actual := a.state_copy() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -88,7 +88,7 @@ fn producer_worker(ref_in ActorRef[u64], start u64, count u64) {
 	mut bg := bctx.background()
 	for i := u64(0); i < count; i++ {
 		r.send(mut bg, start + i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return
 		}
 	}
@@ -104,14 +104,14 @@ fn test_law_multi_producer_conservation_tsan() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, LawState{ val: 0 }, law_sum_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(a)
 			assert false
 			return
 		}
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		a.destroy()
 		unsafe {
 			free(a)
@@ -122,7 +122,7 @@ fn test_law_multi_producer_conservation_tsan() {
 	mut r := unsafe { &ActorRef[u64](voidptr(vcalloc(int(sizeof(ActorRef[u64]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(r)
 			a.destroy()
 			free(a)
@@ -133,7 +133,7 @@ fn test_law_multi_producer_conservation_tsan() {
 	mut threads := []thread{cap: 4}
 	for p in 0 .. 4 {
 		cloned := r.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -146,7 +146,7 @@ fn test_law_multi_producer_conservation_tsan() {
 		threads.free()
 	}
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -173,28 +173,28 @@ fn test_law_generational_actor_ref_invalidation() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, LawState{ val: 0 }, law_sum_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(a)
 			assert false
 			return
 		}
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut old_refs := []ActorRef[u64]{cap: 5}
 	for gen in 1 .. 6 {
 		mut rf := a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 		assert rf.generation() == u32(gen)
 		old_refs << rf
 		a.stop(.drain) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -208,7 +208,7 @@ fn test_law_generational_actor_ref_invalidation() {
 		}
 		if gen < 5 {
 			a.restart(LawState{ val: 0 }) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				assert false
 				return
 			}
@@ -232,12 +232,12 @@ fn test_law_supervisor_restart_budget_automaton() {
 		state: seed
 	}
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -250,7 +250,7 @@ fn test_law_supervisor_restart_budget_automaton() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -258,7 +258,7 @@ fn test_law_supervisor_restart_budget_automaton() {
 		id:      1
 		restart: .on_failure
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -271,7 +271,7 @@ fn test_law_supervisor_restart_budget_automaton() {
 	for _ in 0 .. 80 {
 		step_ns := rng.next_in(60)
 		mc.advance(i64(step_ns)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -309,7 +309,7 @@ fn test_law_supervisor_restart_budget_automaton() {
 		}
 
 		dec := sup.evaluate_failure(h) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}

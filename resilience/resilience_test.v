@@ -376,7 +376,7 @@ fn head_waiter_worker(bh_ptr &Bulkhead, ctx_ptr &bctx.Context, sem_ptr &sync.Sem
 			mut g := &int(got_code)
 			*g = errors.code_of(err)
 		}
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 	p.release()
@@ -388,7 +388,7 @@ fn second_waiter_worker(bh_ptr &Bulkhead, sem_ptr &sync.Semaphore, got_ok &u64) 
 	mut ctx := bctx.background()
 	sem.post()
 	mut p := bh.acquire(mut ctx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 	stdatomic.store_u64(got_ok, 1)
@@ -682,7 +682,7 @@ fn test_limiter_fractional_carry_and_burst_discard() {
 fn advance_limiter_clock_worker(mc_in &bclock.ManualClock) {
 	mut mc := unsafe { &bclock.ManualClock(mc_in) }
 	time.sleep(10 * time.millisecond)
-	mc.advance(200_000_000) or { errors.destroy_error(err) }
+	mc.advance(200_000_000) or { unsafe { err.free() } }
 }
 
 fn test_limiter_acquire_waits_validates_and_cancels() {

@@ -56,7 +56,7 @@ mut:
 fn reentrant_cancel_cb(_ &bctx.Context, user_data voidptr) ! {
 	mut rc := unsafe { &ReentrantCancelCtx(user_data) }
 	rc.out = rc.sched.cancel(rc.target) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 }
@@ -88,12 +88,12 @@ fn test_scheduler_zero_value_uninitialized_rejected() {
 
 fn test_scheduler_after_multi_round_deterministic_order() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -104,7 +104,7 @@ fn test_scheduler_after_multi_round_deterministic_order() {
 		max_catchup: 4
 		clock:       mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -128,34 +128,34 @@ fn test_scheduler_after_multi_round_deterministic_order() {
 		val: 4
 	}
 	_ := sch.after(50, record_item_cb, voidptr(&c1)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ := sch.after(10, record_item_cb, voidptr(&c2)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ := sch.after(120, record_item_cb, voidptr(&c3)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ := sch.after(10, record_item_cb, voidptr(&c4)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 
 	mc.advance(200) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	rep := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -172,12 +172,12 @@ fn test_scheduler_after_multi_round_deterministic_order() {
 
 fn test_scheduler_cancel_outcomes_and_mismatch() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -188,7 +188,7 @@ fn test_scheduler_cancel_outcomes_and_mismatch() {
 		max_catchup: 2
 		clock:       mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -199,18 +199,18 @@ fn test_scheduler_cancel_outcomes_and_mismatch() {
 		max_catchup: 1
 		clock:       mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 
 	id1 := sch1.after(20, noop_job_cb, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	id2 := sch1.after(20, noop_job_cb, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -218,12 +218,12 @@ fn test_scheduler_cancel_outcomes_and_mismatch() {
 	assert !id1.equals(id2)
 
 	o1 := sch1.cancel(id1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	o2 := sch1.cancel(id1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -231,19 +231,19 @@ fn test_scheduler_cancel_outcomes_and_mismatch() {
 	assert o2 == .already_canceled
 
 	mc.advance(25) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	rep := sch1.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert rep.fired == 1
 	o3 := sch1.cancel(id2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -265,14 +265,14 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 	mut mc := unsafe { &clock.ManualClock(vcalloc(int(sizeof(clock.ManualClock)))) }
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mc)
 			assert false
 			return
 		}
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		unsafe {
 			free(mc)
@@ -289,7 +289,7 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 			max_catchup: 2
 			clock:       mc_src
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(sch)
 			mc.destroy()
 			free(mc)
@@ -300,19 +300,19 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 	mut rc := unsafe { &ReentrantCancelCtx(vcalloc(int(sizeof(ReentrantCancelCtx)))) }
 	rc.sched = *sch
 	id := sch.every(10, .fixed_delay, .continue_periodic, reentrant_cancel_cb, voidptr(rc)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	rc.target = id
 	mc.advance(10) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	rep := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -335,12 +335,12 @@ fn test_scheduler_reentrant_self_cancel_in_tick() {
 
 fn test_scheduler_overrun_coalesce_and_catchup() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -351,23 +351,23 @@ fn test_scheduler_overrun_coalesce_and_catchup() {
 		max_catchup: 3
 		clock:       mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ := sch1.every(10, .fixed_rate_coalesce, .continue_periodic, noop_job_cb, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc.advance(55) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	rep1 := sch1.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -375,12 +375,12 @@ fn test_scheduler_overrun_coalesce_and_catchup() {
 	assert rep1.missed_runs == 4
 
 	mut mc2 := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc2_src := mc2.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -391,22 +391,22 @@ fn test_scheduler_overrun_coalesce_and_catchup() {
 		max_catchup: 3
 		clock:       mc2_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_ := sch2.every(10, .fixed_rate_catchup, .continue_periodic, noop_job_cb, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc2.advance(55) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	rep2 := sch2.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -420,17 +420,17 @@ fn test_scheduler_overrun_coalesce_and_catchup() {
 
 fn test_scheduler_overflow_limit_and_failure_policy() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc.advance(100) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -441,7 +441,7 @@ fn test_scheduler_overflow_limit_and_failure_policy() {
 		max_catchup: 1
 		clock:       mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -454,7 +454,7 @@ fn test_scheduler_overflow_limit_and_failure_policy() {
 
 	mut fail_count := 0
 	_ := sch.every(10, .fixed_delay, .cancel_periodic, fail_job_cb, voidptr(&fail_count)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -465,13 +465,13 @@ fn test_scheduler_overflow_limit_and_failure_policy() {
 		errors.destroy_error(err)
 	}
 	mc.advance(20) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	rep := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -498,14 +498,14 @@ fn test_scheduler_run_until_close_and_cancel() {
 		max_catchup: 1
 		clock:       bctx.system_monotonic_source()
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	t := spawn close_after_delay(sch, 15 * time.millisecond)
 	sch.run_until(mut bg, 5 * time.millisecond) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		t.wait()
 		return
@@ -519,22 +519,22 @@ fn test_cron_leap_year_dst_and_validation() {
 		offset_minutes: 0
 		dst_policy:     .fixed_offset
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	after1 := clock.parse('2024-02-28T23:59:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	next1 := s1.next_after(after1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	str1 := next1.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -545,7 +545,7 @@ fn test_cron_leap_year_dst_and_validation() {
 
 	// Spring-forward: 2026-03-29 01:00Z (+60 -> +120, local 02:00..03:00 skipped)
 	spring_utc := clock.parse('2026-03-29T01:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -560,7 +560,7 @@ fn test_cron_leap_year_dst_and_validation() {
 		dst_policy:     .shift_forward_and_first_ambiguous
 		transitions:    trs
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe {
 			trs.free()
 		}
@@ -572,7 +572,7 @@ fn test_cron_leap_year_dst_and_validation() {
 		dst_policy:     .skip_nonexistent_and_first_ambiguous
 		transitions:    trs
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe {
 			trs.free()
 		}
@@ -584,17 +584,17 @@ fn test_cron_leap_year_dst_and_validation() {
 		trs.free()
 	}
 	after_dst := clock.parse('2026-03-29T00:30:00+01:00') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	next_shift := s_shift.next_after(after_dst) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	str_shift := next_shift.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -603,12 +603,12 @@ fn test_cron_leap_year_dst_and_validation() {
 		str_shift.free()
 	}
 	next_skip := s_skip.next_after(after_dst) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	str_skip := next_skip.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -642,27 +642,27 @@ fn test_cron_leap_year_dst_and_validation() {
 	}
 
 	// Impossible date Feb 30 -> err_no_next_run
-	mut s_imp := parse_cron('0 0 30 2 *', TimezoneSpec{
+	mut sched_imp := parse_cron('0 0 30 2 *', TimezoneSpec{
 		offset_minutes: 0
 		dst_policy:     .fixed_offset
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	after_imp := clock.parse('2026-01-01T00:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
-	if _ := s_imp.next_after(after_imp) {
+	if _ := sched_imp.next_after(after_imp) {
 		assert false
 	} else {
 		assert errors.code_of(err) == err_no_next_run
 		assert errors.category_of(err) == .not_found
 		errors.destroy_error(err)
 	}
-	s_imp.destroy()
+	sched_imp.destroy()
 	s_skip.destroy()
 	s_shift.destroy()
 	s1.destroy()
@@ -688,12 +688,12 @@ fn mid_tick_job2(_ &bctx.Context, user_data voidptr) ! {
 
 fn test_scheduler_interrupted_tick_does_not_strand_due_jobs() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 100) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -705,7 +705,7 @@ fn test_scheduler_interrupted_tick_does_not_strand_due_jobs() {
 		max_catchup: 2
 		clock:       src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -715,7 +715,7 @@ fn test_scheduler_interrupted_tick_does_not_strand_due_jobs() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sch.destroy()
 		mc.destroy()
 		assert false
@@ -725,17 +725,17 @@ fn test_scheduler_interrupted_tick_does_not_strand_due_jobs() {
 		cancel: cancel
 	}
 	_ = sch.after(10, mid_tick_job1, voidptr(&state)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	_ = sch.after(10, mid_tick_job2, voidptr(&state)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	mc.advance(20) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := sch.tick(mut cctx) {
@@ -750,7 +750,7 @@ fn test_scheduler_interrupted_tick_does_not_strand_due_jobs() {
 	// Next tick with fresh ctx at SAME clock reading must fire job 2 immediately!
 	mut bg2 := bctx.background()
 	rep := sch.tick(mut bg2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		TickReport{}
 	}
@@ -784,12 +784,12 @@ fn noop_sched_job(_ &bctx.Context, _ voidptr) ! {}
 fn test_scheduler_periodic_rescheduling_and_run_until() {
 	start_ns := u64(1000)
 	mut mc := clock.new_manual_clock(clock.now_utc(), start_ns) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -801,7 +801,7 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		max_catchup: 2
 		clock:       src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -810,16 +810,16 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 
 	// Coalesce: period 20, advance 45 -> fires at 1020, skips 1040 (missed=1), next_due == start + 60
 	_ = sch.every(20, .fixed_rate_coalesce, .continue_periodic, noop_sched_job, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	mc.advance(45) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	rep1 := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		TickReport{}
 	}
@@ -827,21 +827,21 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 	assert rep1.has_next_due && rep1.next_due_ns == start_ns + 60
 	// Advance 5 -> now is 1050 (< 1060), so fired == 0; advance 10 -> 1060 -> fired == 1, missed == 0
 	mc.advance(5) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	rep_early := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		TickReport{}
 	}
 	assert rep_early.fired == 0 && rep_early.missed_runs == 0
 	mc.advance(10) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	rep_on_time := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		TickReport{}
 	}
@@ -851,12 +851,12 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 
 	// Fixed-delay: callback advances ManualClock by 7 -> next_due_ns == start + 10 + 7 + 10
 	mut mc2 := clock.new_manual_clock(clock.now_utc(), start_ns) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	src2 := mc2.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc2.destroy()
 		assert false
 		return
@@ -868,7 +868,7 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		max_catchup: 2
 		clock:       src2
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc2.destroy()
 		assert false
 		return
@@ -877,16 +877,16 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		mc: &mc2
 	}
 	_ = sch2.every(10, .fixed_delay, .continue_periodic, advance_clock_job, voidptr(&adv_ctx)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	mc2.advance(10) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	rep2 := sch2.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		TickReport{}
 	}
@@ -895,16 +895,16 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 
 	// Failing job under .continue_periodic stays active
 	_ = sch2.every(10, .fixed_delay, .continue_periodic, failing_periodic_job, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	mc2.advance(10) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	rep3 := sch2.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		TickReport{}
 	}
@@ -921,7 +921,7 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		max_catchup: 1
 		clock:       sys_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -929,13 +929,13 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 	_ = sch3.after(2 * u64(time.millisecond), fn (_ &bctx.Context, ud voidptr) ! {
 		stdatomic.add_u64(unsafe { &u64(ud) }, 1)
 	}, voidptr(&cnt)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	t_close := spawn close_after_delay(sch3, 20 * time.millisecond)
 	sch3.run_until(mut bg, 2 * time.millisecond) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	t_close.wait()
@@ -950,7 +950,7 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		max_catchup: 1
 		clock:       sys_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -958,7 +958,7 @@ fn test_scheduler_periodic_rescheduling_and_run_until() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sch4.destroy()
 		assert false
 		return
@@ -986,19 +986,19 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 		offset_minutes: 0
 		dst_policy:     .fixed_offset
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut cur := clock.parse('2026-06-05T08:50:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		s_cx.destroy()
 		assert false
 		return
 	}
 	for _ in 0 .. 20 {
 		got := s_cx.next_after(cur) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -1055,18 +1055,18 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 			dst_policy:     .skip_nonexistent_and_first_ambiguous
 			transitions:    trs
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 		after_b := clock.parse('2026-01-01T00:00:00Z') or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			s_b.destroy()
 			assert false
 			return
 		}
 		ts_b := s_b.next_after(after_b) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -1080,7 +1080,7 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 	// Sub-hour +30min shift: 02:00 UTC transitions 00:00 -> +00:30, so 02:00..02:29 is nonexistent.
 	// Cron "15,30 2 * * *" must return 02:30+00:30 (02:00Z) BEFORE shifted 02:15->02:45+00:30 (02:15Z)!
 	tr_sub_ts := clock.parse('2026-03-29T02:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -1095,7 +1095,7 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 		dst_policy:     .shift_forward_and_first_ambiguous
 		transitions:    tr_sub_arr
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe {
 			tr_sub_arr.free()
 		}
@@ -1106,18 +1106,18 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 		tr_sub_arr.free()
 	}
 	after_sub := clock.parse('2026-03-29T01:55:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		s_sub.destroy()
 		assert false
 		return
 	}
 	hit1 := s_sub.next_after(after_sub) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	hit1_str := hit1.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -1126,12 +1126,12 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 		hit1_str.free()
 	}
 	hit2 := s_sub.next_after(hit1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	hit2_str := hit2.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -1144,12 +1144,12 @@ fn test_cron_complex_expressions_rejects_and_subhour_dst() {
 
 fn test_wheel_scheduler_next_due_ns() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 500) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1161,7 +1161,7 @@ fn test_wheel_scheduler_next_due_ns() {
 		max_catchup: 1
 		clock:       src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1172,12 +1172,12 @@ fn test_wheel_scheduler_next_due_ns() {
 	}
 	assert sch.next_due_ns() == none
 	_ = sch.after(50, noop_sched_job, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}
 	_ = sch.after(20, noop_sched_job, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		JobId{}
 	}

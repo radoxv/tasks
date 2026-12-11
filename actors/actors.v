@@ -437,7 +437,7 @@ fn drain_discarded[M](mut mb Mailbox[M]) u64 {
 	mut count := u64(0)
 	for {
 		_, ok := mb.try_receive() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			break
 		}
 		if !ok {
@@ -464,7 +464,7 @@ fn actor_thread_entry[S, M](st_in &ActorState[S, M], inc_in &Incarnation[M]) {
 
 		msg := inc.mailbox.receive(mut st.root_ctx) or {
 			code := errors.code_of(err)
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			if code != err_closed {
 				st.mtx.lock()
 				mode := st.stop_mode
@@ -477,7 +477,8 @@ fn actor_thread_entry[S, M](st_in &ActorState[S, M], inc_in &Incarnation[M]) {
 		}
 
 		mut had_err := false
-		st.handler(mut st.root_ctx, mut st.state, msg) or {
+		if _ := st.handler(mut st.root_ctx, mut st.state, msg) {
+		} else {
 			errors.destroy_error(err)
 			had_err = true
 		}
@@ -854,11 +855,11 @@ pub fn new_supervisor(cfg SupervisorConfig) !Supervisor {
 		wrap_policy:    .retire_slot
 		zero_on_remove: false
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'supervisor slot map allocation failed')
 	}
 	ring := memory.buffer[u64](cfg.max_restarts) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		children.destroy()
 		return errors.new_literal(err_invalid_config, .invalid_input, 'supervisor ring allocation failed')
 	}
@@ -884,7 +885,7 @@ pub fn (mut s Supervisor) add_child(spec ChildSpec) !ChildHandle {
 	}
 	h := s.children.insert(spec) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		if code == slots.err_exhausted {
 			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'supervisor child capacity exceeded')
 		}
@@ -900,7 +901,7 @@ pub fn (mut s Supervisor) add_child(spec ChildSpec) !ChildHandle {
 fn (mut s Supervisor) prune_window(now_ns u64) {
 	for s.ring_count > 0 {
 		ts := s.ring.at(s.ring_head) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			break
 		}
 		if now_ns >= ts && now_ns - ts > s.cfg.window_ns {
@@ -917,7 +918,7 @@ fn (mut s Supervisor) push_restart_ts(now_ns u64) {
 		return
 	}
 	idx := (s.ring_head + s.ring_count) % s.cfg.max_restarts
-	s.ring.set(idx, now_ns) or { errors.destroy_error(err) }
+	s.ring.set(idx, now_ns) or { unsafe { err.free() } }
 	s.ring_count++
 }
 
@@ -976,7 +977,8 @@ pub fn (mut s Supervisor) run_supervised(mut ctx bctx.Context, h ChildHandle) !S
 		return errors.new_literal(err_invalid_input, .invalid_input, 'child run_fn is nil')
 	}
 	mut failed := false
-	spec.run_fn(mut ctx, spec.user_data) or {
+	if _ := spec.run_fn(mut ctx, spec.user_data) {
+	} else {
 		errors.destroy_error(err)
 		failed = true
 	}

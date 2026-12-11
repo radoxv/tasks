@@ -118,22 +118,22 @@ pub fn new_work_deque[T](cfg WorkDequeConfig) !WorkDeque[T] {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid work deque config')
 	}
 	total_u64 := memory.checked_add_u64(u64(cfg.capacity), u64(cfg.max_stealers)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'work deque slot overflow')
 	}
 	if total_u64 >= free_empty_sentinel || total_u64 > u64(max_int) {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'work deque slot count too large')
 	}
 	ring_bytes := memory.checked_mul_u64(u64(cfg.capacity), u64(sizeof(u64))) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'ring allocation overflow')
 	}
 	next_bytes := memory.checked_mul_u64(total_u64, u64(sizeof(u64))) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'slot_next allocation overflow')
 	}
 	slots_bytes := memory.checked_mul_u64(total_u64, u64(sizeof(T))) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'slots allocation overflow')
 	}
 	if ring_bytes > u64(max_int) || next_bytes > u64(max_int) || slots_bytes > u64(max_int) {
@@ -691,7 +691,7 @@ fn pop_or_steal_task(mut st SchedulerState, w_idx int) ?StealTask {
 		return task
 	}
 	val, ok := st.global_q.try_pop() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		StealTask{}, false
 	}
 	if ok {
@@ -751,38 +751,40 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 		worker_idx:      w_idx
 		active_group_id: t.group_id
 	}
+	mut task_ok := false
+	mut raw_code := 0
+	mut raw_cat := errors.Code.internal
 	if t.group != unsafe { nil } {
 		mut jg := unsafe { &JoinGroupState(t.group) }
-		t.work(mut *local, mut jg.ctx, t.user_data) or {
-			raw_code := errors.code_of(err)
-			raw_cat := errors.category_of(err)
+		if _ := t.work(mut *local, mut jg.ctx, t.user_data) {
+			task_ok = true
+		} else {
+			raw_code = errors.code_of(err)
+			raw_cat = errors.category_of(err)
 			errors.destroy_error(err)
-			code := if raw_code == 0 { err_group_failed } else { raw_code }
-			cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
-			stdatomic.add_u64(&st.failed, 1)
-			st.worker_group_depths[w_idx] = prev_depth
-			unsafe { free(local) }
-			finish_group_task(t.group, false, true, code, cat)
-			return
 		}
 	} else {
-		t.work(mut *local, mut st.ctx, t.user_data) or {
-			raw_code := errors.code_of(err)
-			raw_cat := errors.category_of(err)
+		if _ := t.work(mut *local, mut st.ctx, t.user_data) {
+			task_ok = true
+		} else {
+			raw_code = errors.code_of(err)
+			raw_cat = errors.category_of(err)
 			errors.destroy_error(err)
-			code := if raw_code == 0 { err_group_failed } else { raw_code }
-			cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
-			stdatomic.add_u64(&st.failed, 1)
-			st.worker_group_depths[w_idx] = prev_depth
-			unsafe { free(local) }
-			finish_group_task(t.group, false, true, code, cat)
-			return
 		}
 	}
-	stdatomic.add_u64(&st.executed, 1)
-	st.worker_group_depths[w_idx] = prev_depth
-	unsafe { free(local) }
-	finish_group_task(t.group, false, false, 0, .internal)
+	if task_ok {
+		stdatomic.add_u64(&st.executed, 1)
+		st.worker_group_depths[w_idx] = prev_depth
+		unsafe { free(local) }
+		finish_group_task(t.group, false, false, 0, .internal)
+	} else {
+		code := if raw_code == 0 { err_group_failed } else { raw_code }
+		cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
+		stdatomic.add_u64(&st.failed, 1)
+		st.worker_group_depths[w_idx] = prev_depth
+		unsafe { free(local) }
+		finish_group_task(t.group, false, true, code, cat)
+	}
 }
 
 fn scheduler_worker_entry(st_in &SchedulerState, w_idx int) {
@@ -826,7 +828,7 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'worker_count exceeds array metadata capacity')
 	}
 	_ = memory.checked_mul_u64(u64(cfg.worker_count), u64(sizeof(voidptr))) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'worker_count overflow')
 	}
 	mut bg := bctx.background()
@@ -835,13 +837,13 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	mut global_q := queue.new_queue[StealTask](queue.QueueConfig{
 		capacity: cfg.global_queue_capacity
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mut c_h := cancel_h
 		c_h.close()
 		mut c_ctx := ctx
@@ -856,7 +858,7 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 			max_stealers: max_stealers
 		}) or {
 			code := errors.code_of(err)
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			for j := 0; j < deques.len; j++ {
 				deques[j].destroy()
 			}
@@ -963,7 +965,7 @@ pub fn (mut s Scheduler) try_submit(work StealWorkFn, user_data voidptr) !bool {
 		user_data: user_data
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		st.mtx.unlock()
 		return map_queue_err(code)
 	}
@@ -1007,7 +1009,7 @@ pub fn (mut s Scheduler) submit(mut ctx bctx.Context, work StealWorkFn, user_dat
 		user_data: user_data
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_queue_err(code)
 	}
 	stdatomic.add_u64(&st.submitted, 1)
@@ -1032,7 +1034,7 @@ pub fn (mut s Scheduler) new_join_group(mut parent bctx.Context, cfg JoinGroupCo
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	stdatomic.add_u64(&st.ref_count, 1)
@@ -1226,7 +1228,7 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 	mut enqueue_err_code := 0
 	if use_local {
 		pushed := st.deques[local.worker_idx].try_push_bottom(task) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			false
 		}
 		if pushed {
@@ -1236,7 +1238,7 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 	if !enqueued {
 		ok := st.global_q.try_push(task) or {
 			code := errors.code_of(err)
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			enqueue_err_code = if code == queue.err_closed { err_closed } else { err_full }
 			false
 		}
@@ -1351,7 +1353,7 @@ pub fn (mut jg JoinGroup) wait(mut ctx bctx.Context) ! {
 
 	ctx.check() or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		jg_st.cancel_h.cancel()
 		wait_for_group_quiescence(mut jg_st, w_idx, mut ctx)
 		return map_ctx_err(code)
@@ -1359,7 +1361,7 @@ pub fn (mut jg JoinGroup) wait(mut ctx bctx.Context) ! {
 
 	mut reg := ctx.on_cancel(jg_cancel_cb, voidptr(jg_st)) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		jg_st.cancel_h.cancel()
 		wait_for_group_quiescence(mut jg_st, w_idx, mut ctx)
 		if code == bctx.err_limit_exceeded {

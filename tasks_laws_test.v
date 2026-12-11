@@ -96,7 +96,7 @@ fn test_law_group_join_concurrency_and_collect_all_accounting() {
 			max_callbacks:   8
 			max_children:    8
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			counters.peak_mtx.destroy()
 			unsafe {
 				free(counters.peak_mtx)
@@ -117,7 +117,7 @@ fn test_law_group_join_concurrency_and_collect_all_accounting() {
 		for i := 0; i < n_spawn; i++ {
 			arg_ptr := unsafe { voidptr(&args[i]) }
 			_ = g.spawn(law_group_worker, arg_ptr) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				g.destroy()
 				unsafe { args.free() }
 				counters.peak_mtx.destroy()
@@ -179,7 +179,7 @@ fn test_law_group_fail_fast_and_early_destroy_quiescence() {
 			max_callbacks:   8
 			max_children:    8
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			counters.peak_mtx.destroy()
 			unsafe {
 				free(counters.peak_mtx)
@@ -199,7 +199,7 @@ fn test_law_group_fail_fast_and_early_destroy_quiescence() {
 		for i := 0; i < n_spawn; i++ {
 			arg_ptr := unsafe { voidptr(&args[i]) }
 			_ = g.spawn(law_group_worker, arg_ptr) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				g.destroy()
 				unsafe { args.free() }
 				counters.peak_mtx.destroy()
@@ -252,12 +252,12 @@ fn test_law_task_single_consumption_and_scope_deadline_clamp() {
 		mut val := rng.range(1, 1000)
 		mut t := spawn_task[int](mut bg, TaskConfig{ max_callbacks: 2, max_children: 2 },
 			law_task_value, voidptr(&val)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 		got := t.wait(mut bg) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			t.destroy()
 			assert false
 			return
@@ -282,7 +282,7 @@ fn test_law_task_single_consumption_and_scope_deadline_clamp() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -290,7 +290,7 @@ fn test_law_task_single_consumption_and_scope_deadline_clamp() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			p_cancel.close()
 			p_ctx.destroy()
 			assert false

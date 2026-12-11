@@ -51,14 +51,14 @@ fn test_law_timing_wheel_refinement_oracle() {
 	mut mc := unsafe { &clock.ManualClock(vcalloc(int(sizeof(clock.ManualClock)))) }
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mc)
 			assert false
 			return
 		}
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		unsafe {
 			free(mc)
@@ -75,7 +75,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 			max_catchup: 4
 			clock:       mc_src
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(sch)
 			mc.destroy()
 			free(mc)
@@ -103,7 +103,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 				tag: tag
 			}
 			jid := sch.after(delay, wheel_log_cb, unsafe { voidptr(&items[items.len - 1]) }) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				assert false
 				return
 			}
@@ -119,7 +119,7 @@ fn test_law_timing_wheel_refinement_oracle() {
 			idx := int(rng.next_in(u64(model.len)))
 			if model[idx].alive {
 				out := sch.cancel(model[idx].id) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					assert false
 					return
 				}
@@ -129,14 +129,14 @@ fn test_law_timing_wheel_refinement_oracle() {
 		} else {
 			adv := rng.next_in(80) + 1
 			mc.advance(i64(adv)) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				assert false
 				return
 			}
 			now_ns += adv
 			before_len := actual_log.tags.len
 			rep := sch.tick(mut bg) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				assert false
 				return
 			}
@@ -189,12 +189,12 @@ fn law_noop_cb(_ &bctx.Context, _ voidptr) ! {}
 
 fn test_law_generational_job_id_tombstones_and_stale() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -205,48 +205,48 @@ fn test_law_generational_job_id_tombstones_and_stale() {
 		max_catchup: 1
 		clock:       mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	id1 := sch.after(10, law_noop_cb, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert sch.cancel(id1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		CancelOutcome.unset
 	} == .canceled
 	assert sch.cancel(id1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		CancelOutcome.unset
 	} == .already_canceled
 
 	// Reuse the single slot for gen 2 -> id1 becomes .stale!
 	id2 := sch.after(10, law_noop_cb, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert sch.cancel(id1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		CancelOutcome.unset
 	} == .stale
 
 	mc.advance(15) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	_ := sch.tick(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert sch.cancel(id2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		CancelOutcome.unset
 	} == .already_fired
 	sch.destroy()
@@ -280,7 +280,7 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 	// Test fall-back overlap (first occurrence) and fixed-offset Vixie dom/dow OR semantics
 	// against an independent minute-by-minute brute-force scanner.
 	fall_utc := clock.parse('2026-10-25T01:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -295,7 +295,7 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 		dst_policy:     .skip_nonexistent_and_first_ambiguous
 		transitions:    trs
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe {
 			trs.free()
 		}
@@ -307,17 +307,17 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 	}
 	// Before overlap: should hit FIRST 02:15 (+02:00, which is 00:15Z)
 	before := clock.parse('2026-10-25T00:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	first_hit := sch.next_after(before) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	first_str := first_hit.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -328,17 +328,17 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 
 	// After first occurrence (e.g. at 00:20Z = 02:20+02:00): must NOT fire on second 02:15+01:00; must advance to 2027!
 	after_first := clock.parse('2026-10-25T00:20:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	second_hit := sch.next_after(after_first) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	second_str := second_hit.format_rfc3339() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -352,12 +352,12 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 		offset_minutes: 0
 		dst_policy:     .fixed_offset
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut cur := clock.parse('2026-06-01T00:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -365,7 +365,7 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 	mut allowed_dows := [1]
 	for _ in 0 .. 12 {
 		got := sch_or.next_after(cur) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -396,12 +396,12 @@ fn test_law_cron_dst_bruteforce_minute_oracle() {
 
 fn test_law_cron_minute_by_minute_walking_across_dst() {
 	spring_utc := clock.parse('2026-03-29T01:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	fall_utc := clock.parse('2026-10-25T01:00:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -422,7 +422,7 @@ fn test_law_cron_minute_by_minute_walking_across_dst() {
 		dst_policy:     .skip_nonexistent_and_first_ambiguous
 		transitions:    trs
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe {
 			trs.free()
 		}
@@ -436,14 +436,14 @@ fn test_law_cron_minute_by_minute_walking_across_dst() {
 	// Walk minute-by-minute across spring-forward (00:55Z .. 01:10Z):
 	// Every valid minute in * * * * * advances strictly by 60 UTC seconds.
 	mut cur_sp := clock.parse('2026-03-29T00:55:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sch.destroy()
 		assert false
 		return
 	}
 	for _ in 0 .. 15 {
 		nxt := sch.next_after(cur_sp) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -456,7 +456,7 @@ fn test_law_cron_minute_by_minute_walking_across_dst() {
 	// until 01:00Z (second occurrence of 02:00..02:59 is skipped, so 00:59Z -> 02:00Z = 3660s?
 	// Wait: at 00:59Z (02:59+02:00), next real local minute is 03:00+01:00 = 02:00Z!).
 	mut cur_fb := clock.parse('2026-10-25T00:55:00Z') or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sch.destroy()
 		assert false
 		return
@@ -464,7 +464,7 @@ fn test_law_cron_minute_by_minute_walking_across_dst() {
 	mut saw_jump := false
 	for _ in 0 .. 15 {
 		nxt := sch.next_after(cur_fb) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}

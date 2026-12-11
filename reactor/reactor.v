@@ -553,7 +553,7 @@ pub fn (mut r Reactor) after(delay_ns u64, token u64) !TimerHandle {
 	st.next_timer_seq++
 	st.timer_slot_gen.set(int(h.index()), h.generation())!
 	if st.waiting && (!has_earlier || due_ns < earliest_due) {
-		wake_state(st, false) or { errors.destroy_error(err) }
+		wake_state(st, false) or { unsafe { err.free() } }
 	}
 	return TimerHandle{
 		reactor_id:  st.id
@@ -584,10 +584,10 @@ pub fn (mut r Reactor) cancel_timer(h TimerHandle) !bool {
 	}
 	_ := st.timers.remove(h.slot_handle) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		if code == slots.err_stale_handle {
 			last_gen := st.timer_slot_gen.at(int(h.slot_handle.index())) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				return errors.new_literal(err_stale_handle, .conflict, 'stale timer handle')
 			}
 			if last_gen == h.slot_handle.generation() {
@@ -641,7 +641,7 @@ pub fn (mut r Reactor) try_submit(op CompletionOp) !CompletionHandle {
 	st.comp_queue.set(tail, h)!
 	st.comp_q_len++
 	if st.waiting {
-		wake_state(st, false) or { errors.destroy_error(err) }
+		wake_state(st, false) or { unsafe { err.free() } }
 	}
 	return CompletionHandle{
 		reactor_id:  st.id
@@ -672,10 +672,10 @@ pub fn (mut r Reactor) cancel_completion(h CompletionHandle) !bool {
 	}
 	_ := st.comps.remove(h.slot_handle) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		if code == slots.err_stale_handle {
 			last_gen := st.comp_slot_gen.at(int(h.slot_handle.index())) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				return errors.new_literal(err_stale_handle, .conflict, 'stale completion handle')
 			}
 			if last_gen == h.slot_handle.generation() {
@@ -693,7 +693,7 @@ pub fn (mut r Reactor) cancel_completion(h CompletionHandle) !bool {
 	for i := 0; i < st.comp_q_len; i++ {
 		idx := (st.comp_q_head + i) % st.max_comps
 		qh := st.comp_queue.at(idx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			continue
 		}
 		if qh.equals(h.slot_handle) {
@@ -706,10 +706,10 @@ pub fn (mut r Reactor) cancel_completion(h CompletionHandle) !bool {
 			dst := (st.comp_q_head + i) % st.max_comps
 			src := (st.comp_q_head + i + 1) % st.max_comps
 			nxt := st.comp_queue.at(src) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				slots.Handle{}
 			}
-			st.comp_queue.set(dst, nxt) or { errors.destroy_error(err) }
+			st.comp_queue.set(dst, nxt) or { unsafe { err.free() } }
 		}
 		st.comp_q_len--
 	}
@@ -749,7 +749,7 @@ pub fn (r &Reactor) wake() ! {
 fn reactor_cancel_cb(_ int, user_data voidptr) {
 	if user_data != unsafe { nil } {
 		st := unsafe { &ReactorState(user_data) }
-		wake_state(st, false) or { errors.destroy_error(err) }
+		wake_state(st, false) or { unsafe { err.free() } }
 	}
 }
 
@@ -797,7 +797,7 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 		return map_ctx_cause(cause0)
 	}
 	mut reg := ctx.on_cancel(reactor_cancel_cb, voidptr(st)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_context_callbacks_full, .limit_exceeded, 'context callback table full')
 	}
 	defer {
@@ -815,14 +815,14 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 		}
 		for st.comp_q_len > 0 && written + popped_comps < out.len {
 			h := st.comp_queue.at(st.comp_q_head) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				break
 			}
 			st.comp_q_head = (st.comp_q_head + 1) % st.max_comps
 			st.comp_q_len--
 			if entry := st.comps.remove(h) {
 				st.comp_scratch.set(popped_comps, entry) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					break
 				}
 				popped_comps++
@@ -834,7 +834,7 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 
 		for i := 0; i < popped_comps; i++ {
 			entry := st.comp_scratch.at(i) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				continue
 			}
 			mut bytes := 0
@@ -963,7 +963,7 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 					continue
 				}
 				h := st.reg_handles.at(int(idx)) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					continue
 				}
 				if !h.is_valid() || h.generation() != gen {

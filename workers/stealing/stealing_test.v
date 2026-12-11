@@ -91,7 +91,7 @@ fn nested_help_parent(mut local WorkerLocal, mut ctx bctx.Context, user_data voi
 	if d.outer_group != unsafe { nil } {
 		d.outer_group.wait(mut ctx) or {
 			d.self_wait_err = errors.code_of(err)
-			errors.destroy_error(err)
+			unsafe { err.free() }
 		}
 	}
 	// Child group wait on 1-worker scheduler must succeed via helping loop
@@ -125,18 +125,18 @@ fn worker_nested_probe(mut local WorkerLocal, mut ctx bctx.Context, user_data vo
 	d.worker_idx = local.worker_index()
 	d.sched.stop(.drain) or {
 		d.stop_err = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	d.sched.submit(mut ctx, join_ok_work, unsafe { nil }) or {
 		d.submit_err = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	// Fill local deque (capacity 2) and expect err_full on 3rd push
-	local.push(join_ok_work, unsafe { nil }) or { errors.destroy_error(err) }
-	local.push(join_ok_work, unsafe { nil }) or { errors.destroy_error(err) }
+	local.push(join_ok_work, unsafe { nil }) or { unsafe { err.free() } }
+	local.push(join_ok_work, unsafe { nil }) or { unsafe { err.free() } }
 	local.push(join_ok_work, unsafe { nil }) or {
 		d.push_full = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	d.done_sem.post()
 }
@@ -185,7 +185,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 			capacity:     4
 			max_stealers: 1
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(dq)
 			assert false
 			return
@@ -195,7 +195,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 	vals := [10, 20, 30, 40]
 	for v in vals {
 		ok := dq.try_push_bottom(v) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			false
 		}
@@ -205,7 +205,7 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 	mut st := unsafe { &WorkStealer[int](voidptr(vcalloc(int(sizeof(WorkStealer[int]))))) }
 	unsafe {
 		*st = dq.clone_stealer() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(st)
 			assert false
 			return
@@ -243,22 +243,22 @@ fn test_work_deque_validation_lifo_fifo_and_atomic_full() {
 			capacity:     2
 			max_stealers: 1
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(dq2)
 			assert false
 			return
 		}
 	}
 	assert dq2.try_push_bottom(5) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		false
 	}
 	assert dq2.try_push_bottom(6) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		false
 	}
 	assert !(dq2.try_push_bottom(7) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		true
 	})
 	assert dq2.len() == 2
@@ -286,7 +286,7 @@ fn test_work_deque_multiword_payload_owner_vs_thieves() {
 			capacity:     16
 			max_stealers: 3
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(dq)
 			assert false
 			return
@@ -313,7 +313,7 @@ fn test_work_deque_multiword_payload_owner_vs_thieves() {
 	mut args := []ThiefArg{cap: 2}
 	for _ in 0 .. 2 {
 		st := dq.clone_stealer() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -338,7 +338,7 @@ fn test_work_deque_multiword_payload_owner_vs_thieves() {
 		}
 		for {
 			pushed := dq.try_push_bottom(tok) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				false
 			}
 			if pushed {
@@ -396,7 +396,7 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 		max_callbacks:         4
 		max_children:          4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -414,7 +414,7 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 	}
 
 	s.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := s.start() {
@@ -427,12 +427,12 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 	mut ctx := bctx.background()
 	for _ in 0 .. 12 {
 		s.submit(mut ctx, sched_add_work, voidptr(&d)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 		}
 	}
 	s.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	st := s.stats()
@@ -458,7 +458,7 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 		max_callbacks:         4
 		max_children:          4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -466,7 +466,7 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 		s1.destroy()
 	}
 	s1.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut sem := sync.new_semaphore()
@@ -479,7 +479,7 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 		done_sem: sem
 	}
 	s1.submit(mut ctx, worker_nested_probe, voidptr(&nd)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	sem.wait()
@@ -488,7 +488,7 @@ fn test_scheduler_lifecycle_drain_closed_and_nested_guards() {
 	assert nd.submit_err == err_nested_deadlock
 	assert nd.push_full == err_full
 	s1.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 }
@@ -501,7 +501,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		max_callbacks:         4
 		max_children:          4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -509,7 +509,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		s1.destroy()
 	}
 	s1.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 
@@ -520,7 +520,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -537,12 +537,12 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 	}
 	for i := 0; i < 8; i++ {
 		jg.fork(join_add_work, unsafe { voidptr(&items[i]) }) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 		}
 	}
 	jg.wait(mut ctx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert stdatomic.load_u64(sum) == 36
@@ -556,7 +556,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -565,18 +565,18 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		outer_group: &outer_jg
 	}
 	outer_jg.fork(nested_help_parent, voidptr(&nhd)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	outer_jg.wait(mut ctx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert nhd.self_wait_err == err_nested_deadlock
 	assert stdatomic.load_u64(&nhd.inner_sum) == 40
 	outer_jg.destroy()
 	s1.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 
@@ -588,7 +588,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		max_callbacks:         4
 		max_children:          4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -596,7 +596,7 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		s2.destroy()
 	}
 	s2.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut fail_jg := s2.new_join_group(mut ctx, JoinGroupConfig{
@@ -605,17 +605,17 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut foreign_code := 91002
 	fail_jg.fork(join_fail_foreign_work, voidptr(&foreign_code)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	fail_jg.fork(join_ok_work, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := fail_jg.wait(mut ctx) {
@@ -639,23 +639,23 @@ fn test_join_group_helping_wait_self_wait_fail_fast_and_cancel_now() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	c_jg.fork(slow_cancel_work, voidptr(entered)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	for _ in 0 .. 4 {
 		c_jg.fork(slow_cancel_work, unsafe { nil }) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 		}
 	}
 	entered.wait()
 	s2.stop(.cancel_now) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	c_jg.destroy()
@@ -687,7 +687,7 @@ fn ancestor_inner_task(mut _ WorkerLocal, mut ctx bctx.Context, user_data voidpt
 	mut d := unsafe { &AncestorCycleData(user_data) }
 	d.jg_a.wait(mut ctx) or {
 		d.cycle_rc = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 }
 
@@ -714,7 +714,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks:         8
 		max_children:          8
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -722,7 +722,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		s.destroy()
 	}
 	s.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut ctx := bctx.background()
@@ -734,17 +734,17 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut code_val := 92001
 	ca_jg.fork(join_fail_foreign_work, voidptr(&code_val)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	ca_jg.fork(join_ok_work, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := ca_jg.wait(mut ctx) {
@@ -763,12 +763,12 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	pl_jg.fork(join_plain_err_work, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := pl_jg.wait(mut ctx) {
@@ -787,12 +787,12 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	lim_jg.fork(join_ok_work, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := lim_jg.fork(join_ok_work, unsafe { nil }) {
@@ -802,7 +802,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		errors.destroy_error(err)
 	}
 	lim_jg.wait(mut ctx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	lim_jg.destroy()
@@ -812,7 +812,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -822,7 +822,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		c_h.close()
 		c_ctx.destroy()
 		assert false
@@ -830,7 +830,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 	}
 	c_h.cancel()
 	c_jg.fork(join_ok_work, unsafe { nil }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := c_jg.wait(mut c_ctx) {
@@ -848,7 +848,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -858,7 +858,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		dl_h.close()
 		dl_ctx.destroy()
 		assert false
@@ -866,7 +866,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 	}
 	mut saw_done := u64(0)
 	dl_jg.fork(join_deadline_work, voidptr(&saw_done)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := dl_jg.wait(mut dl_ctx) {
@@ -892,7 +892,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -911,7 +911,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -920,18 +920,18 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		jg_a:  &jg_a
 	}
 	jg_a.fork(ancestor_outer_task, voidptr(&acd)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	jg_a.wait(mut ctx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert acd.cycle_rc == err_nested_deadlock
 	jg_a.destroy()
 
 	s.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	st := s.stats()
@@ -946,7 +946,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks:         4
 		max_children:          4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -954,7 +954,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		s_stop.destroy()
 	}
 	s_stop.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut s_jg := s_stop.new_join_group(mut ctx, JoinGroupConfig{
@@ -963,7 +963,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -973,12 +973,12 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		unsafe { free(stop_entered) }
 	}
 	s_jg.fork(slow_cancel_work, voidptr(stop_entered)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	stop_entered.wait()
 	s_stop.stop(.cancel_now) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := s_jg.wait(mut ctx) {
@@ -1002,7 +1002,7 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 		max_callbacks:         4
 		max_children:          4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -1010,11 +1010,11 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 		s.destroy()
 	}
 	s.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut s_clone := s.clone_handle() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -1024,11 +1024,11 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 	mut bg := bctx.background()
 	mut observed_len := i64(-1)
 	s_clone.submit(mut bg, local_len_probe_work, voidptr(&observed_len)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	s.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert stdatomic.load_i64(&observed_len) >= 0

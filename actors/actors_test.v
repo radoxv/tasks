@@ -12,7 +12,7 @@ fn test_mailbox_bounded_fifo_and_full_non_error() {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity: 2
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mb)
 			assert false
 			return
@@ -23,17 +23,17 @@ fn test_mailbox_bounded_fifo_and_full_non_error() {
 	assert !mb.is_closed()
 
 	ok1 := mb.try_send(10) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	ok2 := mb.try_send(20) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	ok3 := mb.try_send(30) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -43,17 +43,17 @@ fn test_mailbox_bounded_fifo_and_full_non_error() {
 	assert mb.len() == 2
 
 	v1, got1 := mb.try_receive() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	v2, got2 := mb.try_receive() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	_, got3 := mb.try_receive() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -73,7 +73,7 @@ fn test_mailbox_close_rejects_send_and_drains() {
 			capacity:    4
 			zero_on_pop: true
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mb)
 			assert false
 			return
@@ -94,17 +94,17 @@ fn test_mailbox_close_rejects_send_and_drains() {
 	}
 
 	v1, g1 := mb.try_receive() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	v2, g2 := mb.try_receive() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	v3, g3 := mb.try_receive() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -130,7 +130,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 		*mb = new_mailbox[int](MailboxConfig{
 			capacity: 1
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mb)
 			assert false
 			return
@@ -149,7 +149,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(cancel)
 			free(ctx)
 			free(bg)
@@ -177,7 +177,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 	mut mc := unsafe { &clock.ManualClock(voidptr(vcalloc(int(sizeof(clock.ManualClock))))) }
 	unsafe {
 		*mc = clock.new_manual_clock(clock.now_utc(), 0) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mc)
 			mb.destroy()
 			free(mb)
@@ -186,7 +186,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 		}
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		unsafe {
 			free(mc)
@@ -201,7 +201,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 	mut mbg := unsafe { &bctx.Context(voidptr(vcalloc(int(sizeof(bctx.Context))))) }
 	unsafe {
 		*mbg = bctx.background_with_clock(mc_src) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(mbg)
 			mc.destroy()
 			free(mc)
@@ -218,7 +218,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 			max_callbacks: 4
 			max_children:  4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(tcancel)
 			free(tctx)
 			free(mbg)
@@ -231,7 +231,7 @@ fn test_mailbox_blocking_send_cancel_and_timeout() {
 		}
 	}
 	mc.advance(15 * time.millisecond) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -309,7 +309,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, actor_fifo_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(a)
 			assert false
 			return
@@ -324,7 +324,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 	}
 
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -332,7 +332,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(r)
 			a.destroy()
 			free(voidptr(a))
@@ -351,7 +351,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 		msgs.free()
 	}
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -359,7 +359,7 @@ fn test_actor_single_writer_fifo_order_sensitive() {
 	assert st.status == .stopped
 	assert st.processed == 4
 	val := a.state_copy() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -381,21 +381,21 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, actor_fifo_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(a)
 			assert false
 			return
 		}
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut ref1 := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*ref1 = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(ref1)
 			a.destroy()
 			free(voidptr(a))
@@ -412,7 +412,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 	}
 
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -425,7 +425,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 	}
 
 	a.restart(IntState{ val: 7 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -439,7 +439,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 	mut ref2 := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*ref2 = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(ref2)
 			ref1.destroy()
 			free(ref1)
@@ -452,7 +452,7 @@ fn test_actor_ref_stale_after_stop_and_restart() {
 	assert ref2.generation() == 2
 	assert ref2.try_send(9) or { false }
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -488,17 +488,17 @@ fn test_actor_handler_error_policies_and_immediate_stop() {
 		max_children:     4
 		on_handler_error: .stop_actor
 	}, IntState{ val: 0 }, actor_err_handler) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut r := a.actor_ref() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -521,12 +521,12 @@ fn test_actor_handler_error_policies_and_immediate_stop() {
 
 	// Restart from .failed and test .immediate stop discarding queued messages
 	a.restart(IntState{ val: 0 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	a.stop(.immediate) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -549,35 +549,35 @@ fn test_actor_concurrent_state_copy_no_deadlock() {
 		max_children:     4
 		on_handler_error: .continue_running
 	}, IntState{ val: 0 }, reentrant_state_copy_handler) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut r := a.actor_ref() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut bg := bctx.background()
 	for i in 1 .. 51 {
 		r.send(mut bg, i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 		_ := a.state_copy() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
 	}
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -605,12 +605,12 @@ fn reset_counter_cb(user_data voidptr) {
 
 fn test_supervisor_one_for_one_and_window_expiry() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -621,7 +621,7 @@ fn test_supervisor_one_for_one_and_window_expiry() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -632,22 +632,22 @@ fn test_supervisor_one_for_one_and_window_expiry() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&resets)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	d1 := sup.evaluate_failure(h) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	d2 := sup.evaluate_failure(h) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	d3 := sup.evaluate_failure(h) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -670,12 +670,12 @@ fn test_supervisor_one_for_one_and_window_expiry() {
 
 	// Window expiry replenishes budget
 	mut mc2_mut := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc2_src := mc2_mut.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -686,7 +686,7 @@ fn test_supervisor_one_for_one_and_window_expiry() {
 		strategy:     .one_for_one
 		clock:        mc2_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -694,21 +694,21 @@ fn test_supervisor_one_for_one_and_window_expiry() {
 		id:      1
 		restart: .on_failure
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert sup2.evaluate_failure(h2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		SupervisionDecision.unset
 	} == .restarted_one
 	mc2_mut.advance(150) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert sup2.evaluate_failure(h2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		SupervisionDecision.unset
 	} == .restarted_one
 	assert !sup2.stats().escalated
@@ -721,12 +721,12 @@ fn test_supervisor_one_for_one_and_window_expiry() {
 
 fn test_supervisor_one_for_all_resets_all_children() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -737,7 +737,7 @@ fn test_supervisor_one_for_all_resets_all_children() {
 		strategy:     .one_for_all
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -750,7 +750,7 @@ fn test_supervisor_one_for_all_resets_all_children() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c1)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -760,7 +760,7 @@ fn test_supervisor_one_for_all_resets_all_children() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c2)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -770,12 +770,12 @@ fn test_supervisor_one_for_all_resets_all_children() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c3)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	d := sup.evaluate_failure(h1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -831,7 +831,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, immediate_gate_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(a))
 			started.destroy()
 			release.destroy()
@@ -843,7 +843,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 		}
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		a.destroy()
 		started.destroy()
 		release.destroy()
@@ -859,7 +859,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 	mut r := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(r))
 			a.destroy()
 			started.destroy()
@@ -884,7 +884,7 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 	sent := u64(4)
 	release.post()
 	a.stop(.immediate) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	st := a.stats()
@@ -914,14 +914,14 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, actor_err_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(a))
 			assert false
 			return
 		}
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		a.destroy()
 		unsafe {
 			free(voidptr(a))
@@ -932,7 +932,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(r))
 			a.destroy()
 			free(voidptr(a))
@@ -955,7 +955,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 	assert st_run.processed == 2
 	assert st_run.status == .running
 	a.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert (a.state_copy() or { IntState{ val: -1 } }).val == 12
@@ -990,7 +990,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 			}
 			state.val += msg.val
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(a2))
 			started.destroy()
 			release.destroy()
@@ -1002,7 +1002,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 		}
 	}
 	a2.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		a2.destroy()
 		started.destroy()
 		release.destroy()
@@ -1018,7 +1018,7 @@ fn test_actor_continue_running_and_stop_actor_discarded() {
 	mut r2 := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r2 = a2.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(r2))
 			a2.destroy()
 			started.destroy()
@@ -1073,7 +1073,7 @@ fn blocked_sender_worker(ref_in ActorRef[ImmediateMsg], res &SendRes) {
 	mut out := unsafe { &SendRes(res) }
 	r.send(mut bg, ImmediateMsg{ val: 99 }) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		out.code = code
 		return
 	}
@@ -1095,7 +1095,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 			max_children:     4
 			on_handler_error: .continue_running
 		}, IntState{ val: 0 }, immediate_gate_handler) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(a))
 			started.destroy()
 			release.destroy()
@@ -1107,7 +1107,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 		}
 	}
 	a.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		a.destroy()
 		started.destroy()
 		release.destroy()
@@ -1123,7 +1123,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	mut r := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r = a.actor_ref() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(r))
 			a.destroy()
 			started.destroy()
@@ -1139,7 +1139,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	mut r_sender := unsafe { &ActorRef[ImmediateMsg](voidptr(vcalloc(int(sizeof(ActorRef[ImmediateMsg]))))) }
 	unsafe {
 		*r_sender = r.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(voidptr(r_sender))
 			r.destroy()
 			a.destroy()
@@ -1168,7 +1168,7 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	time.sleep(10 * time.millisecond)
 	release.post()
 	a.stop(.immediate) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	t.wait()
@@ -1197,12 +1197,12 @@ fn child_step_fail(mut _ bctx.Context, _ voidptr) ! {
 
 fn test_supervisor_run_supervised_and_bounds_and_window() {
 	mut mc := clock.new_manual_clock(clock.now_utc(), 0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mc_src := mc.monotonic_source() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1214,7 +1214,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1228,7 +1228,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c1)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup.destroy()
 		mc.destroy()
 		assert false
@@ -1241,7 +1241,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c2)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup.destroy()
 		mc.destroy()
 		assert false
@@ -1262,7 +1262,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 	mut bg := bctx.background()
 	// .never + fail -> .no_restart (total_restarts == 0)
 	d1 := sup.run_supervised(mut bg, h_never) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		SupervisionDecision.unset
 	}
@@ -1271,7 +1271,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 
 	// .on_failure + ok -> .no_restart
 	d2 := sup.run_supervised(mut bg, h_on_fail) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		SupervisionDecision.unset
 	}
@@ -1286,7 +1286,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup.destroy()
 		mc.destroy()
 		assert false
@@ -1299,7 +1299,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c1)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup_other.destroy()
 		sup.destroy()
 		mc.destroy()
@@ -1314,7 +1314,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 	}
 	// .always + ok -> .restarted_one
 	d3 := sup_other.run_supervised(mut bg, h_always) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		SupervisionDecision.unset
 	}
@@ -1334,7 +1334,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1345,7 +1345,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c1_b)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup_ofo.destroy()
 		mc.destroy()
 		assert false
@@ -1357,14 +1357,14 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		reset_fn:  reset_counter_cb
 		user_data: voidptr(&c2_b)
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup_ofo.destroy()
 		mc.destroy()
 		assert false
 		return
 	}
 	d_ofo := sup_ofo.evaluate_failure(h1_b) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		SupervisionDecision.unset
 	}
@@ -1380,7 +1380,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1389,7 +1389,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		id:      1
 		restart: .on_failure
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup_win1.destroy()
 		mc.destroy()
 		assert false
@@ -1397,7 +1397,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 	}
 	assert sup_win1.evaluate_failure(hw1) or { SupervisionDecision.unset } == .restarted_one
 	mc.advance(100) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert sup_win1.evaluate_failure(hw1) or { SupervisionDecision.unset } == .escalated
@@ -1411,7 +1411,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		strategy:     .one_for_one
 		clock:        mc_src
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		mc.destroy()
 		assert false
 		return
@@ -1420,7 +1420,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 		id:      1
 		restart: .on_failure
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sup_win2.destroy()
 		mc.destroy()
 		assert false
@@ -1428,7 +1428,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 	}
 	assert sup_win2.evaluate_failure(hw2) or { SupervisionDecision.unset } == .restarted_one
 	mc.advance(101) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert sup_win2.evaluate_failure(hw2) or { SupervisionDecision.unset } == .restarted_one
@@ -1440,7 +1440,7 @@ fn test_supervisor_run_supervised_and_bounds_and_window() {
 
 fn test_mailbox_receive_blocking_and_canceled() {
 	mut mb := new_mailbox[int](MailboxConfig{ capacity: 2 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -1449,18 +1449,18 @@ fn test_mailbox_receive_blocking_and_canceled() {
 	}
 	mut bg := bctx.background()
 	mb.send(mut bg, 42) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	got := mb.receive(mut bg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		0
 	}
 	assert got == 42
 
 	mut cctx, mut ccan := bctx.with_cancel_bounded(mut bg, 4, 4) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}

@@ -140,7 +140,7 @@ pub fn new_scope(mut parent bctx.Context, cfg ScopeConfig) !Scope {
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	return Scope{
@@ -164,7 +164,7 @@ pub fn new_scope_with_timeout(mut parent bctx.Context, timeout time.Duration, cf
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	return Scope{
@@ -185,7 +185,7 @@ pub fn new_scope_with_deadline(mut parent bctx.Context, deadline_ns u64, cfg Sco
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	return Scope{
@@ -230,7 +230,7 @@ pub fn (mut s Scope) derive_context(cfg ScopeConfig) !(bctx.Context, bctx.Cancel
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 }
@@ -392,7 +392,7 @@ pub fn spawn_task[T](mut parent bctx.Context, cfg TaskConfig, work TaskFn[T], us
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	mut st := &TaskState[T]{
@@ -447,7 +447,7 @@ pub fn (mut t Task[T]) wait(mut wait_ctx bctx.Context) !T {
 
 	wait_ctx.check() or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 
@@ -457,7 +457,7 @@ pub fn (mut t Task[T]) wait(mut wait_ctx bctx.Context) !T {
 	}
 	mut reg := wait_ctx.on_cancel(task_cancel_wake_cb, voidptr(w)) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sem.destroy()
 		unsafe {
 			free(sem)
@@ -713,7 +713,12 @@ fn group_worker_entry(st_in &GroupState, task_idx int, work GroupWorkFn, user_da
 		return
 	}
 	mut task_ctx := st.ctx
-	work(mut task_ctx, user_data) or {
+	if _ := work(mut task_ctx, user_data) {
+		st.mtx.lock()
+		st.succeeded++
+		st.mtx.unlock()
+		return
+	} else {
 		code := errors.code_of(err)
 		cat := errors.category_of(err)
 		errors.destroy_error(err)
@@ -749,9 +754,6 @@ fn group_worker_entry(st_in &GroupState, task_idx int, work GroupWorkFn, user_da
 		}
 		return
 	}
-	st.mtx.lock()
-	st.succeeded++
-	st.mtx.unlock()
 }
 
 // new_group creates a bounded TaskGroup derived from parent.
@@ -770,7 +772,7 @@ pub fn new_group(mut parent bctx.Context, cfg GroupConfig) !TaskGroup {
 		max_children:  cfg.max_children
 	}) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err(code)
 	}
 	max_slots := if cfg.max_concurrency < cfg.max_tasks {
@@ -855,7 +857,7 @@ pub fn (mut g TaskGroup) wait(mut wait_ctx bctx.Context) !GroupReport {
 	mut has_reg_err := false
 	mut reg := wait_ctx.on_cancel(group_wait_cancel_cb, voidptr(st)) or {
 		reg_err_code = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		has_reg_err = true
 		bctx.CancellationRegistration{}
 	}

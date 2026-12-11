@@ -75,7 +75,7 @@ fn nested_guard_first_cb(mut _ bctx.Context, user_data voidptr) ! {
 	}
 	d.pool.submit(mut *ctx, nested_noop_work, user_data) or {
 		d.submit_err_code = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	opts := BatchOptions{
 		chunk_size:    2
@@ -85,13 +85,13 @@ fn nested_guard_first_cb(mut _ bctx.Context, user_data voidptr) ! {
 	}
 	d.pool.for_each(mut *ctx, opts, 4, nested_noop_chunk, unsafe { nil }) or {
 		d.for_each_err_code = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	inp := [1, 2]
 	mut out := [0, 0]
 	map_into[int, int](mut d.pool, mut *ctx, opts, inp, mut out, nested_noop_map, unsafe { nil }) or {
 		d.map_into_err_code = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	unsafe {
 		inp.free()
@@ -99,10 +99,10 @@ fn nested_guard_first_cb(mut _ bctx.Context, user_data voidptr) ! {
 	}
 	d.pool.stop(.drain) or {
 		d.stop_err_code = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	ok := d.pool.try_submit(nested_noop_work, user_data) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		false
 	}
 	d.try_submit_ok = ok
@@ -167,7 +167,7 @@ fn test_pool_lifecycle_not_started_already_started_and_closed() {
 		max_callbacks:  4
 		max_children:   4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -194,7 +194,7 @@ fn test_pool_lifecycle_not_started_already_started_and_closed() {
 	}
 
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := p.start() {
@@ -212,7 +212,7 @@ fn test_pool_lifecycle_not_started_already_started_and_closed() {
 	}
 
 	p.stop(.cancel_now) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	if _ := p.try_submit(simple_inc_work, voidptr(c)) {
@@ -236,7 +236,7 @@ fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(p)
 			assert false
 			return
@@ -247,7 +247,7 @@ fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 		unsafe { free(p) }
 	}
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 
@@ -264,7 +264,7 @@ fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 		unsafe { free(d) }
 	}
 	ok := p.try_submit(nested_guard_first_cb, voidptr(d)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		false
 	}
@@ -280,7 +280,7 @@ fn test_pool_nested_deadlock_from_first_callback_and_safe_try_submit() {
 	assert stdatomic.load_u64(&d.nested_ran) == 1
 
 	p.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 }
@@ -294,7 +294,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(p)
 			assert false
 			return
@@ -305,7 +305,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 		unsafe { free(p) }
 	}
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 
@@ -322,12 +322,12 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 	}
 	for _ in 0 .. 8 {
 		p.submit(mut *ctx, simple_inc_work, voidptr(c)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 		}
 	}
 	p.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	st := p.stats()
@@ -346,7 +346,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(p2)
 			assert false
 			return
@@ -357,7 +357,7 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 		unsafe { free(p2) }
 	}
 	p2.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut entered := sync.new_semaphore()
@@ -378,18 +378,18 @@ fn test_pool_backpressure_drain_and_cancel_now_conservation() {
 		unsafe { free(bc) }
 	}
 	p2.submit(mut *ctx, barrier_pool_work, voidptr(bc)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	entered.wait()
 	for _ in 0 .. 5 {
 		_ = p2.try_submit(simple_inc_work, voidptr(c)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			false
 		}
 	}
 	p2.stop(.cancel_now) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	st2 := p2.stats()
@@ -404,7 +404,7 @@ fn test_pool_submit_canceled_context() {
 		max_callbacks:  4
 		max_children:   4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -412,7 +412,7 @@ fn test_pool_submit_canceled_context() {
 		p.destroy()
 	}
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut bg := bctx.background()
@@ -420,7 +420,7 @@ fn test_pool_submit_canceled_context() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -442,7 +442,7 @@ fn test_pool_submit_canceled_context() {
 		errors.destroy_error(err)
 	}
 	p.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 }
@@ -453,7 +453,7 @@ fn test_compute_partitions_and_map_into_and_overlap_rejection() {
 		unsafe { parts.free() }
 	}
 	n := compute_partitions_into(10, 3, mut parts) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -480,7 +480,7 @@ fn test_compute_partitions_and_map_into_and_overlap_rejection() {
 		max_callbacks:  4
 		max_children:   4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -488,7 +488,7 @@ fn test_compute_partitions_and_map_into_and_overlap_rejection() {
 		p.destroy()
 	}
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 
@@ -515,7 +515,7 @@ fn test_compute_partitions_and_map_into_and_overlap_rejection() {
 		unsafe { free(factor) }
 	}
 	map_into[int, int](mut p, mut ctx, opts, inp, mut out, double_map_fn, voidptr(factor)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert out[0] == 6 && out[1] == 2 && out[2] == 8 && out[3] == 2 && out[4] == 10 && out[5] == 18
@@ -557,7 +557,7 @@ fn test_compute_partitions_and_map_into_and_overlap_rejection() {
 	adj_in := unsafe { adj_buf[0..3] }
 	mut adj_out := unsafe { adj_buf[3..6] }
 	map_into[int, int](mut p, mut ctx, opts, adj_in, mut adj_out, double_map_fn, voidptr(factor)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	assert adj_buf[3] == 2 && adj_buf[4] == 4 && adj_buf[5] == 6
@@ -591,7 +591,7 @@ fn test_compute_partitions_and_map_into_and_overlap_rejection() {
 	}
 
 	p.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 }
@@ -644,7 +644,7 @@ fn test_batch_plain_error_collect_all_and_fail_fast() {
 		max_callbacks:  4
 		max_children:   4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -652,7 +652,7 @@ fn test_batch_plain_error_collect_all_and_fail_fast() {
 		p.destroy()
 	}
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 	mut ctx := bctx.background()
@@ -739,7 +739,7 @@ fn test_batch_plain_error_collect_all_and_fail_fast() {
 	assert stdatomic.load_u64(&ffd.saw_done) >= 0
 
 	p.stop(.drain) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 	}
 }
@@ -771,7 +771,7 @@ fn batch_thread_runner(arg_in &BatchThreadArg) {
 		max_children:  4
 	}, 1, batch_wait_cancel_chunk, voidptr(arg.entered)) or {
 		arg.err_code = errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 	}
 	arg.done.post()
 }
@@ -785,14 +785,14 @@ fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 			max_callbacks:  4
 			max_children:   4
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(p)
 			assert false
 			return
 		}
 	}
 	p.start() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		p.destroy()
 		unsafe { free(p) }
 		assert false
@@ -812,7 +812,7 @@ fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 	mut arg := unsafe { &BatchThreadArg(voidptr(vcalloc(int(sizeof(BatchThreadArg))))) }
 	unsafe {
 		arg.pool = p.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			free(arg)
 			p.destroy()
 			assert false

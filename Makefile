@@ -95,8 +95,7 @@ ext-probe: vmod-shim
 lint:
 	@test -n '$(VLINT)' || { echo 'vlint not found in PATH' >&2; exit 2; }
 	'$(VLINT)' check-config --config vlint.toml .
-	@out=$$('$(VLINT)' --config vlint.toml . 2>&1); \
-	rc=$$?; \
+	@rc=0; out=$$('$(VLINT)' --config vlint.toml . 2>&1) || rc=$$?; \
 	if [ -n "$$out" ]; then echo "$$out"; fi; \
 	if [ "$$rc" -ne 0 ] || echo "$$out" | grep -qE 'warning:|warn\[|VL[0-9]{3}'; then exit 1; fi
 

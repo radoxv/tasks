@@ -87,7 +87,7 @@ fn test_law_chunk_splitting_and_copy_ceiling() {
 		mut dst := []u8{len: n_bytes}
 		mut prog := TransferProgress{}
 		rn := read_exact_ctx(mut bg, mut ar, mut dst, mut &prog) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			unsafe {
 				payload.free()
 				dst.free()
@@ -115,7 +115,7 @@ fn test_law_chunk_splitting_and_copy_ceiling() {
 			buf_size:  rng.range(1, 32)
 			max_bytes: resources.unlimited_limit()
 		}, mut &prog) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			unsafe {
 				payload.free()
 				dst.free()
@@ -207,7 +207,7 @@ fn test_law_line_framing_and_bound() {
 			buf_size:       rng.range(1, 16)
 			max_line_bytes: if max_seen > 0 { max_seen } else { 1 }
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			unsafe { stream.free() }
 			assert false
 			return
@@ -223,7 +223,7 @@ fn test_law_line_framing_and_bound() {
 		mut line_count := 0
 		for {
 			res := lr.read_line_into(mut bg, mut ar, mut lbuf) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				lr.destroy()
 				unsafe {
 					stream.free()
@@ -277,7 +277,7 @@ fn pipe_writer_worker(a_in &PipeWriterArg) {
 	for off < a.data.len {
 		end := if off + 5 < a.data.len { off + 5 } else { a.data.len }
 		n := a.pipe.write_ctx(mut bg, a.data[off..end]) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			a.pipe.close_write()
 			return
 		}
@@ -301,7 +301,7 @@ fn test_law_byte_pipe_fifo_conservation() {
 		unsafe { payload.free() }
 	}
 	mut p := new_byte_pipe(BytePipeConfig{ capacity: 13 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -310,7 +310,7 @@ fn test_law_byte_pipe_fifo_conservation() {
 	}
 	mut warg := &PipeWriterArg{
 		pipe: p.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -334,10 +334,10 @@ fn test_law_byte_pipe_fifo_conservation() {
 	for {
 		n := p.read_ctx(mut bg, mut rbuf) or {
 			if is_eof(err) {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				break
 			}
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			th.wait()
 			assert false
 			return

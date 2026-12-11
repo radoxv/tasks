@@ -259,11 +259,11 @@ fn link_into_bucket(mut st WheelSchedulerState, slot_idx int, due_ns u64) {
 	tick := compute_tick(st.start_ns, st.cfg.tick_ns, due_ns)
 	b_idx := int(tick % u64(st.cfg.wheel_slots))
 	head := st.buckets.at(b_idx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 	mut s := st.slots.at(slot_idx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 	s.due_ns = due_ns
@@ -272,21 +272,21 @@ fn link_into_bucket(mut st WheelSchedulerState, slot_idx int, due_ns u64) {
 	s.bucket_idx = b_idx
 	s.prev_slot = -1
 	s.next_slot = head
-	st.slots.set(slot_idx, s) or { errors.destroy_error(err) }
+	st.slots.set(slot_idx, s) or { unsafe { err.free() } }
 	if head != -1 {
 		mut h_slot := st.slots.at(head) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return
 		}
 		h_slot.prev_slot = slot_idx
-		st.slots.set(head, h_slot) or { errors.destroy_error(err) }
+		st.slots.set(head, h_slot) or { unsafe { err.free() } }
 	}
-	st.buckets.set(b_idx, slot_idx) or { errors.destroy_error(err) }
+	st.buckets.set(b_idx, slot_idx) or { unsafe { err.free() } }
 }
 
 fn unlink_from_bucket(mut st WheelSchedulerState, slot_idx int) {
 	mut s := st.slots.at(slot_idx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 	if !s.in_bucket {
@@ -297,32 +297,32 @@ fn unlink_from_bucket(mut st WheelSchedulerState, slot_idx int) {
 	b_idx := s.bucket_idx
 	if prev != -1 {
 		mut p_slot := st.slots.at(prev) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return
 		}
 		p_slot.next_slot = next
-		st.slots.set(prev, p_slot) or { errors.destroy_error(err) }
+		st.slots.set(prev, p_slot) or { unsafe { err.free() } }
 	} else {
-		st.buckets.set(b_idx, next) or { errors.destroy_error(err) }
+		st.buckets.set(b_idx, next) or { unsafe { err.free() } }
 	}
 	if next != -1 {
 		mut n_slot := st.slots.at(next) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return
 		}
 		n_slot.prev_slot = prev
-		st.slots.set(next, n_slot) or { errors.destroy_error(err) }
+		st.slots.set(next, n_slot) or { unsafe { err.free() } }
 	}
 	s.in_bucket = false
 	s.bucket_idx = -1
 	s.prev_slot = -1
 	s.next_slot = -1
-	st.slots.set(slot_idx, s) or { errors.destroy_error(err) }
+	st.slots.set(slot_idx, s) or { unsafe { err.free() } }
 }
 
 fn free_job_slot(mut st WheelSchedulerState, slot_idx int, gen u32, outcome CancelOutcome) {
 	mut s := st.slots.at(slot_idx) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return
 	}
 	s.tomb_gen = gen
@@ -336,10 +336,10 @@ fn free_job_slot(mut st WheelSchedulerState, slot_idx int, gen u32, outcome Canc
 	} else {
 		s.state = .free
 		s.generation = gen + 1
-		st.free_stack.set(st.free_len, u32(slot_idx)) or { errors.destroy_error(err) }
+		st.free_stack.set(st.free_len, u32(slot_idx)) or { unsafe { err.free() } }
 		st.free_len++
 	}
-	st.slots.set(slot_idx, s) or { errors.destroy_error(err) }
+	st.slots.set(slot_idx, s) or { unsafe { err.free() } }
 	st.active_jobs--
 }
 
@@ -352,22 +352,22 @@ pub fn new_wheel_scheduler(cfg WheelSchedulerConfig) !WheelScheduler {
 	}
 	sid := next_scheduler_id()!
 	mut slots_buf := memory.buffer[WheelJobSlot](cfg.max_jobs) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'scheduler slots allocation failed')
 	}
 	mut free_buf := memory.buffer[u32](cfg.max_jobs) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		slots_buf.destroy()
 		return errors.new_literal(err_invalid_config, .invalid_input, 'scheduler free stack allocation failed')
 	}
 	mut buckets_buf := memory.buffer[int](cfg.wheel_slots) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		free_buf.destroy()
 		slots_buf.destroy()
 		return errors.new_literal(err_invalid_config, .invalid_input, 'scheduler buckets allocation failed')
 	}
 	mut due_buf := memory.buffer[DueItem](cfg.max_jobs) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		buckets_buf.destroy()
 		free_buf.destroy()
 		slots_buf.destroy()
@@ -381,7 +381,7 @@ pub fn new_wheel_scheduler(cfg WheelSchedulerConfig) !WheelScheduler {
 			prev_slot:  -1
 			next_slot:  -1
 		}) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			due_buf.destroy()
 			buckets_buf.destroy()
 			free_buf.destroy()
@@ -389,7 +389,7 @@ pub fn new_wheel_scheduler(cfg WheelSchedulerConfig) !WheelScheduler {
 			return errors.new_literal(err_invalid_config, .invalid_input, 'slot init failed')
 		}
 		free_buf.set(i, u32(cfg.max_jobs - 1 - i)) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			due_buf.destroy()
 			buckets_buf.destroy()
 			free_buf.destroy()
@@ -399,7 +399,7 @@ pub fn new_wheel_scheduler(cfg WheelSchedulerConfig) !WheelScheduler {
 	}
 	for b in 0 .. cfg.wheel_slots {
 		buckets_buf.set(b, -1) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			due_buf.destroy()
 			buckets_buf.destroy()
 			free_buf.destroy()
@@ -612,23 +612,23 @@ fn sort_due_items(mut buf memory.Buffer[DueItem], count int) {
 	// Insertion sort on pre-allocated due_scratch (0 heap allocs).
 	for i := 1; i < count; i++ {
 		key := buf.at(i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return
 		}
 		mut j := i - 1
 		for j >= 0 {
 			cur := buf.at(j) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				break
 			}
 			if cur.due_ns > key.due_ns || (cur.due_ns == key.due_ns && cur.seq > key.seq) {
-				buf.set(j + 1, cur) or { errors.destroy_error(err) }
+				buf.set(j + 1, cur) or { unsafe { err.free() } }
 				j--
 			} else {
 				break
 			}
 		}
-		buf.set(j + 1, key) or { errors.destroy_error(err) }
+		buf.set(j + 1, key) or { unsafe { err.free() } }
 	}
 }
 
@@ -637,7 +637,7 @@ fn compute_next_due_locked(st &WheelSchedulerState) (bool, u64) {
 	mut min_due := u64(0)
 	for i in 0 .. st.cfg.max_jobs {
 		s := st.slots.at(i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			continue
 		}
 		if s.state == .pending {
@@ -678,7 +678,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 	}
 	ctx.check() or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err_for_sched(code)
 	}
 	tid := sync.thread_id()
@@ -723,12 +723,12 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 	for k in 0 .. buckets_to_scan {
 		b_idx := int((start_tick + u64(k)) % u64(st.cfg.wheel_slots))
 		mut cur := st.buckets.at(b_idx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			-1
 		}
 		for cur != -1 {
 			slot := st.slots.at(cur) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				break
 			}
 			next_s := slot.next_slot
@@ -738,7 +738,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 					gen:      slot.generation
 					due_ns:   slot.due_ns
 					seq:      slot.seq
-				}) or { errors.destroy_error(err) }
+				}) or { unsafe { err.free() } }
 				due_count++
 			}
 			cur = next_s
@@ -759,7 +759,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 			return map_ctx_err_for_sched(ctx_code)
 		}
 		item := st.due_scratch.at(i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			continue
 		}
 		st.mtx.lock()
@@ -768,7 +768,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 			break
 		}
 		mut slot := st.slots.at(item.slot_idx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			st.mtx.unlock()
 			continue
 		}
@@ -778,13 +778,13 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 		}
 		unlink_from_bucket(mut st, item.slot_idx)
 		slot = st.slots.at(item.slot_idx) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			st.mtx.unlock()
 			continue
 		}
 		slot.state = .executing
 		slot.cancel_requested = false
-		st.slots.set(item.slot_idx, slot) or { errors.destroy_error(err) }
+		st.slots.set(item.slot_idx, slot) or { unsafe { err.free() } }
 		cb := slot.cb
 		user_data := slot.user_data
 		is_periodic := slot.is_periodic
@@ -796,7 +796,8 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 
 		if !is_periodic {
 			mut job_failed := false
-			cb(mut ctx, user_data) or {
+			if _ := cb(mut ctx, user_data) {
+			} else {
 				errors.destroy_error(err)
 				job_failed = true
 			}
@@ -808,7 +809,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 				st.total_failed++
 			}
 			latest := st.slots.at(item.slot_idx) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				st.mtx.unlock()
 				continue
 			}
@@ -825,7 +826,8 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 		// Periodic job execution according to OverrunPolicy.
 		if overrun_policy == .fixed_delay {
 			mut job_failed := false
-			cb(mut ctx, user_data) or {
+			if _ := cb(mut ctx, user_data) {
+			} else {
 				errors.destroy_error(err)
 				job_failed = true
 			}
@@ -837,7 +839,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 				st.total_failed++
 			}
 			latest := st.slots.at(item.slot_idx) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				st.mtx.unlock()
 				continue
 			}
@@ -860,13 +862,14 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 				mut s_up := latest
 				s_up.state = .pending
 				s_up.cancel_requested = false
-				st.slots.set(item.slot_idx, s_up) or { errors.destroy_error(err) }
+				st.slots.set(item.slot_idx, s_up) or { unsafe { err.free() } }
 				link_into_bucket(mut st, item.slot_idx, next_due)
 			}
 			st.mtx.unlock()
 		} else if overrun_policy == .fixed_rate_coalesce {
 			mut job_failed := false
-			cb(mut ctx, user_data) or {
+			if _ := cb(mut ctx, user_data) {
+			} else {
 				errors.destroy_error(err)
 				job_failed = true
 			}
@@ -882,7 +885,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 			missed_runs += skipped
 			st.total_missed_runs += skipped
 			latest := st.slots.at(item.slot_idx) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				st.mtx.unlock()
 				continue
 			}
@@ -914,7 +917,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 				mut s_up := latest
 				s_up.state = .pending
 				s_up.cancel_requested = false
-				st.slots.set(item.slot_idx, s_up) or { errors.destroy_error(err) }
+				st.slots.set(item.slot_idx, s_up) or { unsafe { err.free() } }
 				link_into_bucket(mut st, item.slot_idx, next_due)
 			}
 			st.mtx.unlock()
@@ -927,7 +930,8 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 					break
 				}
 				mut job_failed := false
-				cb(mut ctx, user_data) or {
+				if _ := cb(mut ctx, user_data) {
+				} else {
 					errors.destroy_error(err)
 					job_failed = true
 				}
@@ -940,7 +944,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 					st.total_failed++
 				}
 				latest := st.slots.at(item.slot_idx) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					stopped = true
 					st.mtx.unlock()
 					break
@@ -968,7 +972,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 			if !stopped {
 				st.mtx.lock()
 				latest := st.slots.at(item.slot_idx) or {
-					errors.destroy_error(err)
+					unsafe { err.free() }
 					st.mtx.unlock()
 					continue
 				}
@@ -1011,7 +1015,7 @@ pub fn (mut s WheelScheduler) tick(mut ctx bctx.Context) !TickReport {
 				mut s_up := latest
 				s_up.state = .pending
 				s_up.cancel_requested = false
-				st.slots.set(item.slot_idx, s_up) or { errors.destroy_error(err) }
+				st.slots.set(item.slot_idx, s_up) or { unsafe { err.free() } }
 				link_into_bucket(mut st, item.slot_idx, cur_due)
 				st.mtx.unlock()
 			}
@@ -1061,7 +1065,7 @@ pub fn (mut s WheelScheduler) run_until(mut ctx bctx.Context, poll_step time.Dur
 	}
 	ctx.check() or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return map_ctx_err_for_sched(code)
 	}
 
@@ -1073,7 +1077,7 @@ pub fn (mut s WheelScheduler) run_until(mut ctx bctx.Context, poll_step time.Dur
 	}
 	mut reg := ctx.on_cancel(run_until_cancel_cb, voidptr(w)) or {
 		code := errors.code_of(err)
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		sem.destroy()
 		unsafe {
 			free(sem)
@@ -1123,7 +1127,7 @@ pub fn (mut s WheelScheduler) run_until(mut ctx bctx.Context, poll_step time.Dur
 		}
 		s.tick(mut ctx) or {
 			err_c := errors.code_of(err)
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			out_code = err_c
 			break
 		}
@@ -1467,12 +1471,12 @@ pub fn parse_cron(expr string, tz TimezoneSpec) !Schedule {
 	mut num_tr := 0
 	if tz.dst_policy != .fixed_offset && tz.transitions.len > 0 {
 		trans_buf = memory.buffer[DstTransition](tz.transitions.len) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return errors.new_literal(err_invalid_schedule, .invalid_input, 'transition buffer allocation failed')
 		}
 		for i, tr in tz.transitions {
 			trans_buf.set(i, tr) or {
-				errors.destroy_error(err)
+				unsafe { err.free() }
 				trans_buf.destroy()
 				return errors.new_literal(err_invalid_schedule, .invalid_input, 'transition copy failed')
 			}
@@ -1517,7 +1521,7 @@ fn (s &Schedule) offset_at_utc(utc_sec i64) int {
 		return s.tz_offset_minutes
 	}
 	first := s.transitions.at(0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return s.tz_offset_minutes
 	}
 	if utc_sec < first.utc_epoch_sec {
@@ -1528,7 +1532,7 @@ fn (s &Schedule) offset_at_utc(utc_sec i64) int {
 	for lo < hi {
 		mid := lo + (hi - lo + 1) / 2
 		tr := s.transitions.at(mid) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			break
 		}
 		if tr.utc_epoch_sec <= utc_sec {
@@ -1538,7 +1542,7 @@ fn (s &Schedule) offset_at_utc(utc_sec i64) int {
 		}
 	}
 	tr := s.transitions.at(lo) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return s.tz_offset_minutes
 	}
 	return tr.new_offset_minutes
@@ -1551,14 +1555,14 @@ fn (s &Schedule) resolve_local_minute(local_naive_sec i64) (bool, i64, int) {
 	}
 	mut active_off := s.tz_offset_minutes
 	first := s.transitions.at(0) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		return true, local_naive_sec - i64(active_off) * 60, active_off
 	}
 	active_off = first.old_offset_minutes
 
 	for i in 0 .. s.num_transitions {
 		tr := s.transitions.at(i) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			break
 		}
 		old_local := tr.utc_epoch_sec + i64(tr.old_offset_minutes) * 60
@@ -1682,7 +1686,7 @@ pub fn (s &Schedule) next_after(after clock.Timestamp) !clock.Timestamp {
 							clock.OffsetKind.fixed_offset
 						}
 						ts := clock.new_timestamp(cand_utc, 0, cand_off, off_k, 0, after.source()) or {
-							errors.destroy_error(err)
+							unsafe { err.free() }
 							return errors.new_literal(err_no_next_run, .not_found, 'resulting timestamp out of range')
 						}
 						return ts
@@ -1702,7 +1706,7 @@ pub fn (s &Schedule) next_after(after clock.Timestamp) !clock.Timestamp {
 	}
 	if has_best {
 		ts := clock.new_timestamp(best_utc, 0, best_off, .fixed_offset, 0, after.source()) or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return errors.new_literal(err_no_next_run, .not_found, 'resulting timestamp out of range')
 		}
 		return ts

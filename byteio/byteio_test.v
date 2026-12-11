@@ -88,7 +88,7 @@ fn test_read_exact_and_write_all_partial_and_errors() {
 	}
 	mut prog := TransferProgress{}
 	n := read_exact_ctx(mut bg, mut r, mut dst, mut &prog) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -155,7 +155,7 @@ fn test_read_exact_and_write_all_partial_and_errors() {
 	}
 	mut wprog := TransferProgress{}
 	wn := write_all_ctx(mut bg, mut w, w_src, mut &wprog) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -234,7 +234,7 @@ fn test_copy_bounded_ctx_and_bounded_reader() {
 		buf_size:  4
 		max_bytes: resources.finite_limit(10)
 	}, mut &prog) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -248,12 +248,12 @@ fn test_copy_bounded_ctx_and_bounded_reader() {
 		max_chunk: 4
 	}
 	rr := new_reader_ref(ref_read_cb, voidptr(&r3)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut br := new_bounded_reader(rr, 4) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -263,7 +263,7 @@ fn test_copy_bounded_ctx_and_bounded_reader() {
 		unsafe { bbuf.free() }
 	}
 	bn := br.read(mut bbuf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -291,7 +291,7 @@ fn test_line_reader_and_byte_writer() {
 		buf_size:       8
 		max_line_bytes: 16
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -304,19 +304,19 @@ fn test_line_reader_and_byte_writer() {
 		unsafe { line_buf.free() }
 	}
 	r1 := lr.read_line_into(mut bg, mut r, mut line_buf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert r1.has_newline && !r1.eof && r1.len == 6
 	r2 := lr.read_line_into(mut bg, mut r, mut line_buf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert r2.has_newline && !r2.eof && r2.len == 5
 	r3 := lr.read_line_into(mut bg, mut r, mut line_buf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -335,7 +335,7 @@ fn test_line_reader_and_byte_writer() {
 		buf_size:       8
 		max_line_bytes: 6
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -351,7 +351,7 @@ fn test_line_reader_and_byte_writer() {
 
 	// ByteWriter.
 	mut bw := new_byte_writer(ByteWriterConfig{ buf_size: 4 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -374,18 +374,18 @@ fn test_line_reader_and_byte_writer() {
 		}
 	}
 	_ = bw.write_to(mut bg, mut w, b1) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert bw.buffered() == 2
 	_ = bw.write_to(mut bg, mut w, b2) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	bw.flush_to(mut bg, mut w) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -426,7 +426,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 	}
 
 	mut p := new_byte_pipe(BytePipeConfig{ capacity: 16, zero_on_read: true }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -434,7 +434,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 		p.destroy()
 	}
 	mut p2 := p.clone_handle() or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -448,7 +448,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 		unsafe { msg.free() }
 	}
 	wn := p2.write_ctx(mut bg, msg) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -460,7 +460,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 		unsafe { rbuf.free() }
 	}
 	rn := p.read_ctx(mut bg, mut rbuf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -476,7 +476,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 
 	// Mid-wait cancel on empty open pipe.
 	mut cp := new_byte_pipe(BytePipeConfig{ capacity: 8 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -487,7 +487,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 		max_callbacks: 4
 		max_children:  4
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -497,7 +497,7 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 	}
 	mut cdata := &PipeCancelData{
 		pipe:   cp.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -557,7 +557,7 @@ fn pipe_one_byte_reader(a_in &TwoReaderArg) {
 	}
 	a.entered.post()
 	n := a.pipe.read_ctx(mut bg, mut buf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		a.done.post()
 		return
 	}
@@ -586,7 +586,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		buf_size:       4
 		max_line_bytes: 16
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -611,7 +611,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		unsafe { big_dst.free() }
 	}
 	res_m := lr_multi.read_line_into(mut bg, mut r_multi, mut big_dst) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -635,7 +635,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		buf_size:       8
 		max_line_bytes: 6
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -654,7 +654,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		max_chunk: 8
 	}
 	res_ok := lr_nl.read_line_into(mut bg, mut r_nl_ok, mut big_dst) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -662,7 +662,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 
 	// ByteWriter mid-flush writer error preserves remaining buffered count.
 	mut bw_err := new_byte_writer(ByteWriterConfig{ buf_size: 8 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -681,7 +681,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		unsafe { bw_in.free() }
 	}
 	_ = bw_err.write_to(mut bg, mut fw, bw_in) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -709,12 +709,12 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		max_chunk: 1
 	}
 	rr_br := new_reader_ref(ref_read_cb, voidptr(&r_br)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	mut br2 := new_bounded_reader(rr_br, 4) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -723,7 +723,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		unsafe { br_buf.free() }
 	}
 	bn2 := br2.read(mut br_buf) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -732,7 +732,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 
 	// BytePipe: 2 blocked 1-byte readers + 1 write of 2 bytes -> BOTH readers wake and complete.
 	mut p_two := new_byte_pipe(BytePipeConfig{ capacity: 8 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -751,7 +751,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 	}
 	mut a1 := &TwoReaderArg{
 		pipe:    p_two.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			assert false
 			return
 		}
@@ -760,7 +760,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 	}
 	mut a2 := &TwoReaderArg{
 		pipe:    p_two.clone_handle() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			a1.pipe.destroy()
 			unsafe { free(a1) }
 			assert false
@@ -791,7 +791,7 @@ fn test_line_reader_retry_newline_bound_bounded_reader_and_pipe_two_readers() {
 		p_two.close()
 		th1.wait()
 		th2.wait()
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -819,7 +819,7 @@ fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
 		unsafe { mw.out.free() }
 	}
 	mut wr := new_writer_ref(ref_write_cb, voidptr(&mw)) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -829,7 +829,7 @@ fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
 	}
 	mut prog := TransferProgress{}
 	written := write_all_ctx(mut bg, mut wr, src, mut &prog) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -844,7 +844,7 @@ fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
 		buf_size:       4
 		max_line_bytes: 8
 	}) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -856,7 +856,7 @@ fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
 		unsafe { out.free() }
 	}
 	n1 := lr.read_from(mut bg, mut mr, mut out) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -864,7 +864,7 @@ fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
 
 	// BytePipe.try_write non-blocking admission returns (0, false) when full.
 	mut p := new_byte_pipe(BytePipeConfig{ capacity: 4 }) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
@@ -872,13 +872,13 @@ fn test_writer_ref_line_reader_read_from_and_pipe_try_write() {
 		p.destroy()
 	}
 	w1, ok1 := p.try_write(src[..4]) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}
 	assert ok1 && w1 == 4
 	w2, ok2 := p.try_write(src[..1]) or {
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		assert false
 		return
 	}

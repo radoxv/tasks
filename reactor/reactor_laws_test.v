@@ -163,7 +163,7 @@ fn test_law_generational_stale_handle_rejection() {
 fn wake_burst_worker(r &Reactor, count int) {
 	for _ in 0 .. count {
 		r.wake() or {
-			errors.destroy_error(err)
+			unsafe { err.free() }
 			return
 		}
 		time.sleep(time.millisecond)

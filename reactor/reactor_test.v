@@ -304,7 +304,7 @@ fn test_reactor_cancel_timer_and_stale_handle() {
 
 fn wake_worker(r &Reactor) {
 	time.sleep(2 * time.millisecond)
-	r.wake() or { errors.destroy_error(err) }
+	r.wake() or { unsafe { err.free() } }
 }
 
 fn test_reactor_cross_thread_wake() {
@@ -506,7 +506,7 @@ fn busy_wait_worker(r_ptr &Reactor, sem_ptr &sync.Semaphore, err_code &int) {
 			mut ec := &int(err_code)
 			*ec = errors.code_of(err)
 		}
-		errors.destroy_error(err)
+		unsafe { err.free() }
 		unsafe { out.free() }
 		return
 	}
