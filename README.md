@@ -162,7 +162,7 @@ repository and are intentionally out of scope here.
 ## Verification & Development
 
 Verified baseline: **V 0.5.3** (`.v-version`, `tools/v-commit`),
-**`vlint` 0.3.0** (semantic rules, `vlint.toml` schema v2), and **DRIFT 0.15.0** (`tools/drift/revision`,
+**`vlint` 0.3.2** (semantic rules, `vlint.toml` schema v2), and **DRIFT 0.15.0** (`tools/drift/revision`,
 8 contracts / 80 cases). Install `radoxv/base` 0.2.2, `radoxv/memory` 0.1.0,
 and `radoxv/collections` 0.1.0 in `~/.vmodules/` or check them out as siblings.
 

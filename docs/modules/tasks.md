@@ -7,7 +7,7 @@ Runtime dependencies: `base.errors`, `base.context`, `memory`, `sync`, `sync.std
 
 ## Responsibility
 
-Root module providing `tasks.version` (`'0.1.0'`) and structured concurrency
+Root module providing `tasks.version` (`'0.1.1'`) and structured concurrency
 primitives built directly on `base.context.Context`:
 - `Scope`: structured cancellation parent owning a child `base.context.Context`
   with deadline clamping, local error-code translation, and structured child
@@ -37,7 +37,7 @@ primitives built directly on `base.context.Context`:
 ## Public API
 
 ### Constants & Enums
-- `pub const version = '0.1.0'`
+- `pub const version = '0.1.1'`
 - `pub enum ErrorPolicy { unset, fail_fast, collect_all }`
 - `pub enum TaskStatus { unset, running, succeeded, failed, canceled }`
 
