@@ -1219,7 +1219,7 @@ fn (mut st BulkheadInternal) remove_waiter_locked(target &BulkheadWaiter) {
 			unsafe { err.free() }
 			continue
 		}
-		if w == target {
+		if voidptr(w) == voidptr(target) {
 			found_pos = i
 			break
 		}

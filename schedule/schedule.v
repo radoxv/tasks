@@ -1149,37 +1149,31 @@ pub fn (mut s WheelScheduler) run_until(mut ctx bctx.Context, poll_step time.Dur
 	}
 
 	reg.close()
+
+	st.mtx.lock()
+	if voidptr(st.active_waiter) == voidptr(w) {
+		st.active_waiter = unsafe { nil }
+	}
+	st.active_runners--
+	st.driver_tid = 0
+	mut should_free_st := false
+	if st.active_ticks == 0 && st.active_runners == 0 {
+		if st.quiesce_waiters > 0 {
+			st.quiesce_sem.post()
+		} else if st.destroy_pending {
+			should_free_st = true
+		}
+	}
+	st.mtx.unlock()
+
 	sem.destroy()
 	unsafe {
 		free(sem)
 		free(w)
 	}
-
-	st.mtx.lock()
-	if st.active_waiter == w {
-		st.active_waiter = unsafe { nil }
+	if should_free_st {
+		free_scheduler_state(mut st)
 	}
-	st.active_runners--
-	st.driver_tid = 0
-	if st.active_ticks == 0 && st.active_runners == 0 {
-		if st.quiesce_waiters > 0 {
-			st.quiesce_sem.post()
-		} else if st.destroy_pending {
-			st.mtx.unlock()
-			free_scheduler_state(mut st)
-			if out_code != 0 {
-				if out_code == err_canceled || out_code == bctx.err_canceled {
-					return errors.new_literal(err_canceled, .canceled, 'scheduler run_until canceled')
-				}
-				if out_code == err_deadline_exceeded || out_code == bctx.err_deadline_exceeded {
-					return errors.new_literal(err_deadline_exceeded, .timeout, 'scheduler run_until deadline exceeded')
-				}
-				return errors.new_literal(out_code, .invalid_input, 'scheduler run_until failed')
-			}
-			return
-		}
-	}
-	st.mtx.unlock()
 
 	if out_code != 0 {
 		if out_code == err_canceled || out_code == bctx.err_canceled {

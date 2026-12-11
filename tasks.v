@@ -479,7 +479,7 @@ pub fn (mut t Task[T]) wait(mut wait_ctx bctx.Context) !T {
 		ctx_code := wait_ctx.cause_code()
 		if ctx_code != 0 {
 			st.mtx.lock()
-			if w.linked && st.waiter == w {
+			if w.linked && voidptr(st.waiter) == voidptr(w) {
 				st.waiter = unsafe { nil }
 				w.linked = false
 			}
@@ -489,7 +489,7 @@ pub fn (mut t Task[T]) wait(mut wait_ctx bctx.Context) !T {
 		}
 		st.mtx.lock()
 		if st.consumed {
-			if w.linked && st.waiter == w {
+			if w.linked && voidptr(st.waiter) == voidptr(w) {
 				st.waiter = unsafe { nil }
 				w.linked = false
 			}
@@ -505,7 +505,7 @@ pub fn (mut t Task[T]) wait(mut wait_ctx bctx.Context) !T {
 			if has_err {
 				st.has_err = false
 			}
-			if w.linked && st.waiter == w {
+			if w.linked && voidptr(st.waiter) == voidptr(w) {
 				st.waiter = unsafe { nil }
 				w.linked = false
 			}
