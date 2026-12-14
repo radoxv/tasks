@@ -170,7 +170,7 @@ then.text_output = "2026-03-29T02:30:00+00:30"
 then.bool_output = true
 
 [approval]
-behavior_ref = "dr2b:91668196d61e"
+behavior_ref = "dr2b:8b53b56fefe1"
 assurance_ref = "dr2a:a42d034a7dfd"
 by = "Lukasz Radkiewicz"
-at = 2026-12-10T23:41:18Z
+at = 2026-12-14T23:19:54Z
