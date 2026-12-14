@@ -13,7 +13,8 @@ and `base.clock.Timestamp` without duplicating clock abstractions:
 - Hashed timing-wheel `WheelScheduler` with bounded jobs (`max_jobs`),
   generational `JobId` cancellation returning explicit `CancelOutcome`, and
   explicit periodic `OverrunPolicy` + `JobFailurePolicy`.
-- Strict 5-field civil cron `Schedule` (`next_after`) with explicit
+- Strict 5-field civil cron `Schedule` (`next_after` and bounded
+  `next_after_bounded` with fail-closed `SearchBudget`) with explicit
   `TimezoneSpec` and `DstPolicy` (never consulting hidden OS local timezone
   rules).
 
@@ -26,12 +27,12 @@ and `base.clock.Timestamp` without duplicating clock abstractions:
 | `err_closed` | `30603` | `.closed` | Scheduling on closed `WheelScheduler` |
 | `err_canceled` | `30604` | `.canceled` | `run_until` or `tick` canceled via `ctx` |
 | `err_deadline_exceeded` | `30605` | `.timeout` | `run_until` or `tick` deadline expired |
-| `err_limit_exceeded` | `30606` | `.limit_exceeded` | `max_jobs` active job limit reached or slot generation exhausted |
+| `err_limit_exceeded` | `30606` | `.limit_exceeded` | `max_jobs` active job limit reached, slot generation exhausted, or `Schedule.next_after_bounded` `SearchBudget` exhausted before confirming the earliest occurrence |
 | `err_invalid_job_id` | `30607` | `.invalid_input` | Zero-value or malformed `JobId` |
 | `err_scheduler_mismatch` | `30608` | `.conflict` | `JobId` belongs to a different `WheelScheduler` |
 | `err_overflow` | `30609` | `.invalid_input` | `now_ns + delay_ns` or `due_ns + period_ns` `u64` overflow |
 | `err_invalid_schedule` | `30610` | `.invalid_input` | Malformed cron expression, unsorted/invalid `DstTransition`, or invalid `TimezoneSpec` / `.unset` `DstPolicy` |
-| `err_invalid_input` | `30611` | `.invalid_input` | Nil callback, `period_ns == 0`, `.unset` `OverrunPolicy`/`JobFailurePolicy`, invalid `Timestamp`, or `poll_step <= 0` |
+| `err_invalid_input` | `30611` | `.invalid_input` | Nil callback, `period_ns == 0`, `.unset` `OverrunPolicy`/`JobFailurePolicy`, invalid `Timestamp`, non-positive `SearchBudget` bounds, or `poll_step <= 0` |
 | `err_no_next_run` | `30612` | `.not_found` | No matching civil date within 400-year Gregorian search window (e.g., Feb 30) |
 | `err_invalid_context` | `30613` | `.invalid_input` | Uninitialized `base.context.Context{}` |
 
@@ -112,12 +113,18 @@ pub:
 	dst_policy     DstPolicy       // != .unset
 	transitions    []DstTransition // cloned by parse_cron; must be strictly ascending in utc_epoch_sec
 }
+
+pub struct SearchBudget {
+pub:
+	max_day_probes int // >= 1
+	max_candidates int // >= 1
+}
 ```
 
 Thread-safety: `WheelScheduler` is mutex-guarded (safe to call `after`/`every`/
 `cancel`/`close` from other threads or reentrantly from inside a `JobFn`
 executing during `tick()`). `Schedule` is immutable after `parse_cron` and safe
-for concurrent `next_after` reads until `destroy()`.
+for concurrent `next_after` and `next_after_bounded` reads until `destroy()`.
 
 - `new_wheel_scheduler(cfg WheelSchedulerConfig) !WheelScheduler` (0 hidden threads)
 - `(mut s WheelScheduler) after(delay_ns u64, cb JobFn, user_data voidptr) !JobId`
@@ -130,6 +137,7 @@ for concurrent `next_after` reads until `destroy()`.
 - `(id JobId) is_valid() bool` / `(id JobId) equals(other JobId) bool`
 - `parse_cron(expr string, tz TimezoneSpec) !Schedule` (clones `tz.transitions`; caller keeps ownership of input slice)
 - `(s &Schedule) next_after(after clock.Timestamp) !clock.Timestamp`
+- `(s &Schedule) next_after_bounded(after clock.Timestamp, budget SearchBudget) !clock.Timestamp`
 - `(mut s Schedule) destroy()`
 
 ## Cron Grammar & Key Invariants
@@ -150,7 +158,23 @@ for concurrent `next_after` reads until `destroy()`.
 3. **Explicit overrun & failure policies:** Periodic jobs obey `.fixed_delay`,
    `.fixed_rate_coalesce`, or `.fixed_rate_catchup` (capped at `max_catchup`
    fires per `tick()`), and `.continue_periodic` / `.cancel_periodic` on error.
-4. **Deterministic DST evaluation:** Spring-forward nonexistent local times are
-   skipped (`.skip_nonexistent_and_first_ambiguous`) or shifted forward by the
-   transition delta (`.shift_forward_and_first_ambiguous`); fall-back ambiguous
-   local times fire strictly on the first occurrence.
+4. **Deterministic DST evaluation (`O(log T)`):** Spring-forward nonexistent
+   local times are skipped (`.skip_nonexistent_and_first_ambiguous`) or shifted
+   forward by the transition delta with the active UTC offset resolved at the
+   resulting instant (`.shift_forward_and_first_ambiguous`); fall-back
+   ambiguous local times fire strictly on the earliest actual UTC occurrence.
+   Transition lookups use `O(log T)` binary search on locally-ordered
+   transition tables and bisected UTC-segment membership for overlapping
+   synthetic transitions; initial search and confirmation horizons are derived
+   from validated transition offset extrema.
+5. **Bounded search (`next_after_bounded`):** Enforces explicit, fail-closed
+   limits on both civil-day probes (`max_day_probes >= 1`, capping impossible
+   expressions like `0 0 30 2 *`) and minute-candidate evaluations
+   (`max_candidates >= 1`). Zero or negative bounds return `err_invalid_input`.
+   If either bound exhausts before the earliest UTC occurrence is confirmed
+   (including during DST shift confirmation horizons), `next_after_bounded`
+   returns `err_limit_exceeded` (`30606`) and never returns a provisional best
+   timestamp. `err_no_next_run` (`30612`) is returned when no occurrence exists
+   in the 400-year Gregorian window (146,098 inclusive days for steady offsets,
+   or up to 146,100 days across an active extreme transition lookback, clamped
+   to civil years `0000..9999`) within budget.
