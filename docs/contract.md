@@ -16,7 +16,7 @@ intent; approved DRIFT contracts define verified behaviour.
 | `tasks-byteio` | `tasks.byteio` | `byteio/**` | 10 |
 | `tasks-reactor` | `tasks.reactor` | `reactor/**` | 10 |
 | `tasks-actors` | `tasks.actors` | `actors/**` | 10 |
-| `tasks-schedule` | `tasks.schedule` | `schedule/**` | 10 |
+| `tasks-schedule` | `tasks.schedule` | `schedule/**` | 14 |
 | `tasks-resilience` | `tasks.resilience` | `resilience/**` | 10 |
 
 Note that `tasks-core` and `tasks-workers` bind their explicit root/pool source

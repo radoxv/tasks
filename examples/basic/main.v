@@ -357,7 +357,10 @@ fn demo_schedule() ! {
 	defer {
 		cron.destroy()
 	}
-	next_ts := cron.next_after(wall)!
+	next_ts := cron.next_after_bounded(wall, schedule.SearchBudget{
+		max_day_probes: 7
+		max_candidates: 1
+	})!
 	ts_str := next_ts.format_rfc3339()!
 	defer {
 		unsafe { ts_str.free() }

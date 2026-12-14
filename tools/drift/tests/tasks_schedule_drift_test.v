@@ -48,8 +48,22 @@ fn run_schedule_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut int_out := i64(0)
 	mut int_sec := i64(0)
 	mut bool_out := false
+	mut bool_sec := false
 	mut text_out := ''
 	mut items_out := []json2.Any{}
+	defer {
+		unsafe {
+			if items_out.cap > 0 {
+				items_out.free()
+			}
+			if err_code != '' {
+				err_code.free()
+			}
+			if text_out != '' {
+				text_out.free()
+			}
+		}
+	}
 
 	match op {
 		'scheduler_zero_uninitialized' {
@@ -341,6 +355,198 @@ fn run_schedule_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'cron_bounded_invalid' {
+			expr := ctx.when_str(case_id, 'text_arg')!
+			after_str := ctx.when_str(case_id, 'text_extra')!
+			mut sched := schedule.parse_cron(expr, schedule.TimezoneSpec{
+				offset_minutes: 0
+				dst_policy:     .fixed_offset
+			})!
+			defer {
+				sched.destroy()
+			}
+			after := bclock.parse(after_str)!
+			if _ := sched.next_after_bounded(after, schedule.SearchBudget{}) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut neg_day_ok := false
+			if _ := sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: -1
+				max_candidates: 4
+			})
+			{
+			} else {
+				neg_day_ok = errors.code_of(err) == schedule.err_invalid_input
+				errors.destroy_error(err)
+			}
+			mut neg_cand_ok := false
+			if _ := sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: 4
+				max_candidates: -1
+			})
+			{
+			} else {
+				neg_cand_ok = errors.code_of(err) == schedule.err_invalid_input
+				errors.destroy_error(err)
+			}
+			bool_out = neg_day_ok && neg_cand_ok
+
+			zero_sched := schedule.Schedule{}
+			if _ := zero_sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: 4
+				max_candidates: 4
+			})
+			{
+			} else {
+				bool_sec = errors.code_of(err) == schedule.err_uninitialized
+				errors.destroy_error(err)
+			}
+		}
+		'cron_bounded_impossible_date' {
+			expr := ctx.when_str(case_id, 'text_arg')!
+			after_str := ctx.when_str(case_id, 'text_extra')!
+			max_days := int(ctx.when_int(case_id, 'int_limit')!)
+			max_cands := int(ctx.when_int(case_id, 'int_arg')!)
+			mut sched := schedule.parse_cron(expr, schedule.TimezoneSpec{
+				offset_minutes: 0
+				dst_policy:     .fixed_offset
+			})!
+			defer {
+				sched.destroy()
+			}
+			after := bclock.parse(after_str)!
+			if _ := sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: max_days
+				max_candidates: max_cands
+			})
+			{
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			if _ := sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: 146098
+				max_candidates: max_cands
+			})
+			{
+			} else {
+				bool_out = errors.code_of(err) == schedule.err_no_next_run
+				errors.destroy_error(err)
+			}
+		}
+		'cron_bounded_leap_century' {
+			expr := ctx.when_str(case_id, 'text_arg')!
+			after_str := ctx.when_str(case_id, 'text_extra')!
+			exact_days := int(ctx.when_int(case_id, 'int_limit')!)
+			max_cands := int(ctx.when_int(case_id, 'int_arg')!)
+			mut sched := schedule.parse_cron(expr, schedule.TimezoneSpec{
+				offset_minutes: 0
+				dst_policy:     .fixed_offset
+			})!
+			defer {
+				sched.destroy()
+			}
+			after := bclock.parse(after_str)!
+			if _ := sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: exact_days - 1
+				max_candidates: max_cands
+			})
+			{
+			} else {
+				bool_out = errors.code_of(err) == schedule.err_limit_exceeded
+				errors.destroy_error(err)
+			}
+			next_ts := sched.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: exact_days
+				max_candidates: max_cands
+			})!
+			text_out = next_ts.format_rfc3339()!
+		}
+		'cron_bounded_dst_shift_confirm' {
+			expr := ctx.when_str(case_id, 'text_arg')!
+			after_str := ctx.when_str(case_id, 'text_extra')!
+			max_days := int(ctx.when_int(case_id, 'int_limit')!)
+			tight_cands := int(ctx.when_int(case_id, 'int_arg')!)
+			tr_ts := bclock.parse('2026-03-29T02:00:00Z')!
+			mut sub_trs := [
+				schedule.DstTransition{
+					utc_epoch_sec:      tr_ts.unix_seconds()
+					old_offset_minutes: 0
+					new_offset_minutes: 30
+				},
+			]
+			defer {
+				unsafe { sub_trs.free() }
+			}
+			mut s_sub := schedule.parse_cron(expr, schedule.TimezoneSpec{
+				offset_minutes: 0
+				dst_policy:     .shift_forward_and_first_ambiguous
+				transitions:    sub_trs
+			})!
+			defer {
+				s_sub.destroy()
+			}
+			after := bclock.parse(after_str)!
+			if _ := s_sub.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: max_days
+				max_candidates: tight_cands
+			})
+			{
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			confirmed := s_sub.next_after_bounded(after, schedule.SearchBudget{
+				max_day_probes: max_days
+				max_candidates: tight_cands + 1
+			})!
+			text_out = confirmed.format_rfc3339()!
+
+			ext_tr_ts := bclock.parse('2026-01-02T00:00:00Z')!
+			mut ext_trs := [
+				schedule.DstTransition{
+					utc_epoch_sec:      ext_tr_ts.unix_seconds()
+					old_offset_minutes: -1380
+					new_offset_minutes: 1380
+				},
+			]
+			defer {
+				unsafe { ext_trs.free() }
+			}
+			mut s_ext := schedule.parse_cron('0 20,23 * * *', schedule.TimezoneSpec{
+				offset_minutes: -1380
+				dst_policy:     .shift_forward_and_first_ambiguous
+				transitions:    ext_trs
+			})!
+			defer {
+				s_ext.destroy()
+			}
+			ext_after := bclock.parse('2026-01-02T20:00:00Z')!
+			mut ext_day_fail := false
+			if _ := s_ext.next_after_bounded(ext_after, schedule.SearchBudget{
+				max_day_probes: 2
+				max_candidates: 16
+			})
+			{
+			} else {
+				ext_day_fail = errors.code_of(err) == schedule.err_limit_exceeded
+				errors.destroy_error(err)
+			}
+			ext_ok := s_ext.next_after_bounded(ext_after, schedule.SearchBudget{
+				max_day_probes: 3
+				max_candidates: 16
+			})!
+			ext_exp := bclock.parse('2026-01-02T21:00:00Z')!
+			bool_out = ext_day_fail && ext_ok.unix_seconds() == ext_exp.unix_seconds()
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -353,21 +559,14 @@ fn run_schedule_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	obs_map['int_output'] = json2.Any(int_out)
 	obs_map['int_secondary'] = json2.Any(int_sec)
 	obs_map['bool_output'] = json2.Any(bool_out)
+	obs_map['bool_secondary'] = json2.Any(bool_sec)
 	obs_map['text_output'] = json2.Any(text_out)
 	obs_map['items'] = json2.Any(items_out)
 	obs := json2.Any(obs_map).json_str()
 	defer {
 		unsafe {
-			if items_out.cap > 0 {
-				items_out.free()
-			}
+			obs_map.free()
 			obs.free()
-			if err_code != '' {
-				err_code.free()
-			}
-			if text_out != '' {
-				text_out.free()
-			}
 		}
 	}
 	ctx.check_projection(case_id, obs)!
@@ -389,7 +588,14 @@ fn test_tasks_schedule_contract() ! {
 		'cron-dst-spring-forward-skip-and-shift',
 		'cron-invalid-syntax-and-unset-dst-rejected',
 		'cron-impossible-date-no-next-run',
+		'cron-bounded-budget-validation-rejected',
+		'cron-bounded-impossible-date-day-limit',
+		'cron-bounded-leap-century-and-exact-budget',
+		'cron-bounded-dst-shift-no-provisional-best',
 	]
+	defer {
+		unsafe { cases.free() }
+	}
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'tasks-schedule'
 		test:     'tools.drift.tests.tasks_schedule_drift_test#test_tasks_schedule_contract'

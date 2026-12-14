@@ -43,8 +43,8 @@ the library consistently.
    non-blocking (`try_*`), thread counts, lock scopes, buffer pinning, partial
    I/O non-atomicity, and OS backend capabilities (`epoll` vs `portable`,
    `native_io_uring: false`, in-process actor isolation).
-8. **Minimal acyclic dependencies.** Depend solely on `radoxv/base` (`v0.2.2`),
-   `radoxv/memory` (`v0.1.0`), `radoxv/collections` (`v0.1.1`), and audited
+8. **Minimal acyclic dependencies.** Depend solely on `radoxv/base` (`v0.2.4`),
+   `radoxv/memory` (`v0.2.0`), `radoxv/collections` (`v0.2.0`), and audited
    V 0.5.3 `vlib`/OS ABI, verified by `python3 tools/check_imports.py`.
 
 ## 2. Public Naming Conventions
@@ -63,7 +63,7 @@ types. Avoid filler suffixes (`Manager`, `Helper`, `Service`, `Base`, `Impl`).
 | `submit` / `send` / `acquire` / `wait` | Cooperative blocking operation taking `mut ctx bctx.Context` | Unbounded wait ignoring cancellation |
 | `read` / `write` | Partial byte I/O allowed; clean EOF via `io.Eof{}` | Guaranteed full transfer |
 | `read_exact_ctx` / `write_all_ctx` / `copy_bounded_ctx` | Full transfer loop across partial I/O with cancellation checks between calls and explicit bounds | Claiming rollback on mid-stream I/O error |
-| `after` / `every` / `tick` / `next_after` | Monotonic timing-wheel scheduling & deterministic pure calendar query | Hidden OS wall-clock or local-TZ reads |
+| `after` / `every` / `tick` / `next_after` / `next_after_bounded` | Monotonic timing-wheel scheduling & deterministic pure calendar query (unbounded or `SearchBudget`-bounded) | Hidden OS wall-clock or local-TZ reads |
 | `allow` / `record_success` / `record_failure` / `cancel_probe` | Explicit epoch/ID-tracked circuit breaker probe lifecycle | Unbounded concurrent half-open probes |
 
 ## 3. Absence, Errors, and Codes

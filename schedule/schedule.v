@@ -105,6 +105,15 @@ pub:
 	transitions    []DstTransition
 }
 
+// SearchBudget configures explicit, fail-closed work limits for Schedule.next_after_bounded.
+// Both max_day_probes and max_candidates must be >= 1; zero or negative values fail closed
+// with err_invalid_input.
+pub struct SearchBudget {
+pub:
+	max_day_probes int
+	max_candidates int
+}
+
 // JobId is an opaque generational handle to a job scheduled in a WheelScheduler.
 pub struct JobId {
 	scheduler_id u64
@@ -1254,22 +1263,54 @@ pub fn (mut s WheelScheduler) destroy() {
 	s.state = unsafe { nil }
 }
 
+const min_civil_day = i64(-719528) // 0000-01-01
+const max_civil_day = i64(2932896) // 9999-12-31
+const gregorian_400y_days = i64(146097)
+
+struct ResolvedMinute {
+	valid         bool
+	utc_sec       i64
+	offset_min    int
+	in_spring_gap bool
+}
+
+fn sat_add_i64(a i64, b i64) i64 {
+	if b > 0 && a > max_i64 - b {
+		return max_i64
+	}
+	if b < 0 && a < min_i64 - b {
+		return min_i64
+	}
+	return a + b
+}
+
+fn floor_div_86400(a i64) i64 {
+	mut q := a / 86400
+	if a % 86400 < 0 {
+		q--
+	}
+	return q
+}
+
 // Schedule is an immutable, explicit-timezone 5-field civil cron schedule.
-// Safe for concurrent next_after() reads until destroy().
+// Safe for concurrent next_after() and next_after_bounded() reads until destroy().
 pub struct Schedule {
 mut:
-	initialized       bool
-	mins              u64
-	hours             u32
-	doms              u32
-	months            u16
-	dows              u8
-	dom_restricted    bool
-	dow_restricted    bool
-	tz_offset_minutes int
-	dst_policy        DstPolicy
-	transitions       memory.Buffer[DstTransition]
-	num_transitions   int
+	initialized               bool
+	mins                      u64
+	hours                     u32
+	doms                      u32
+	months                    u16
+	dows                      u8
+	dom_restricted            bool
+	dow_restricted            bool
+	tz_offset_minutes         int
+	min_offset_minutes        int
+	max_offset_minutes        int
+	transitions_local_ordered bool
+	dst_policy                DstPolicy
+	transitions               memory.Buffer[DstTransition]
+	num_transitions           int
 }
 
 fn parse_uint_slice(s string, start int, end int) !int {
@@ -1463,34 +1504,64 @@ pub fn parse_cron(expr string, tz TimezoneSpec) !Schedule {
 
 	mut trans_buf := memory.Buffer[DstTransition]{}
 	mut num_tr := 0
+	mut min_off := tz.offset_minutes
+	mut max_off := tz.offset_minutes
+	mut local_ordered := true
 	if tz.dst_policy != .fixed_offset && tz.transitions.len > 0 {
 		trans_buf = memory.buffer[DstTransition](tz.transitions.len) or {
-			unsafe { err.free() }
+			errors.destroy_error(err)
 			return errors.new_literal(err_invalid_schedule, .invalid_input, 'transition buffer allocation failed')
 		}
+		first_tr := tz.transitions[0]
+		min_off = first_tr.old_offset_minutes
+		max_off = first_tr.old_offset_minutes
+		mut prev_hi := min_i64
 		for i, tr in tz.transitions {
 			trans_buf.set(i, tr) or {
-				unsafe { err.free() }
+				errors.destroy_error(err)
 				trans_buf.destroy()
 				return errors.new_literal(err_invalid_schedule, .invalid_input, 'transition copy failed')
 			}
+			if tr.old_offset_minutes < min_off {
+				min_off = tr.old_offset_minutes
+			}
+			if tr.old_offset_minutes > max_off {
+				max_off = tr.old_offset_minutes
+			}
+			if tr.new_offset_minutes < min_off {
+				min_off = tr.new_offset_minutes
+			}
+			if tr.new_offset_minutes > max_off {
+				max_off = tr.new_offset_minutes
+			}
+			old_local := sat_add_i64(tr.utc_epoch_sec, i64(tr.old_offset_minutes) * 60)
+			new_local := sat_add_i64(tr.utc_epoch_sec, i64(tr.new_offset_minutes) * 60)
+			lo_local := if old_local < new_local { old_local } else { new_local }
+			hi_local := if old_local > new_local { old_local } else { new_local }
+			if i > 0 && lo_local < prev_hi {
+				local_ordered = false
+			}
+			prev_hi = hi_local
 		}
 		num_tr = tz.transitions.len
 	}
 
 	return Schedule{
-		initialized:       true
-		mins:              mins_mask
-		hours:             u32(hours_mask)
-		doms:              u32(doms_mask)
-		months:            u16(months_mask)
-		dows:              u8(dows_mask)
-		dom_restricted:    dom_res
-		dow_restricted:    dow_res
-		tz_offset_minutes: tz.offset_minutes
-		dst_policy:        tz.dst_policy
-		transitions:       trans_buf
-		num_transitions:   num_tr
+		initialized:               true
+		mins:                      mins_mask
+		hours:                     u32(hours_mask)
+		doms:                      u32(doms_mask)
+		months:                    u16(months_mask)
+		dows:                      u8(dows_mask)
+		dom_restricted:            dom_res
+		dow_restricted:            dow_res
+		tz_offset_minutes:         tz.offset_minutes
+		min_offset_minutes:        min_off
+		max_offset_minutes:        max_off
+		transitions_local_ordered: local_ordered
+		dst_policy:                tz.dst_policy
+		transitions:               trans_buf
+		num_transitions:           num_tr
 	}
 }
 
@@ -1515,7 +1586,7 @@ fn (s &Schedule) offset_at_utc(utc_sec i64) int {
 		return s.tz_offset_minutes
 	}
 	first := s.transitions.at(0) or {
-		unsafe { err.free() }
+		errors.destroy_error(err)
 		return s.tz_offset_minutes
 	}
 	if utc_sec < first.utc_epoch_sec {
@@ -1526,7 +1597,7 @@ fn (s &Schedule) offset_at_utc(utc_sec i64) int {
 	for lo < hi {
 		mid := lo + (hi - lo + 1) / 2
 		tr := s.transitions.at(mid) or {
-			unsafe { err.free() }
+			errors.destroy_error(err)
 			break
 		}
 		if tr.utc_epoch_sec <= utc_sec {
@@ -1536,116 +1607,312 @@ fn (s &Schedule) offset_at_utc(utc_sec i64) int {
 		}
 	}
 	tr := s.transitions.at(lo) or {
-		unsafe { err.free() }
+		errors.destroy_error(err)
 		return s.tz_offset_minutes
 	}
 	return tr.new_offset_minutes
 }
 
-fn (s &Schedule) resolve_local_minute(local_naive_sec i64) (bool, i64, int) {
+fn (s &Schedule) min_local_start_sec(after_utc i64) i64 {
+	min_off_sec := i64(s.min_offset_minutes) * 60
+	if s.dst_policy == .fixed_offset || s.num_transitions == 0 || !s.transitions_local_ordered {
+		return sat_add_i64(sat_add_i64(after_utc, min_off_sec), 1)
+	}
+	first := s.transitions.at(0) or {
+		errors.destroy_error(err)
+		return sat_add_i64(sat_add_i64(after_utc, min_off_sec), 1)
+	}
+	if after_utc < first.utc_epoch_sec {
+		off_sec := i64(first.old_offset_minutes) * 60
+		return sat_add_i64(sat_add_i64(after_utc, off_sec), 1)
+	}
+	mut lo := 0
+	mut hi := s.num_transitions - 1
+	for lo < hi {
+		mid := lo + (hi - lo + 1) / 2
+		tr := s.transitions.at(mid) or {
+			errors.destroy_error(err)
+			break
+		}
+		if tr.utc_epoch_sec <= after_utc {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	tr := s.transitions.at(lo) or {
+		errors.destroy_error(err)
+		return sat_add_i64(sat_add_i64(after_utc, min_off_sec), 1)
+	}
+	if s.dst_policy == .skip_nonexistent_and_first_ambiguous {
+		off_sec := i64(tr.new_offset_minutes) * 60
+		return sat_add_i64(sat_add_i64(after_utc, off_sec), 1)
+	}
+	max_off_sec := i64(s.max_offset_minutes) * 60
+	span := max_off_sec - min_off_sec
+	if after_utc >= sat_add_i64(tr.utc_epoch_sec, span) {
+		off_sec := i64(tr.new_offset_minutes) * 60
+		return sat_add_i64(sat_add_i64(after_utc, off_sec), 1)
+	}
+	return sat_add_i64(sat_add_i64(after_utc, min_off_sec), 1)
+}
+
+fn (s &Schedule) resolve_local_minute_ex(local_naive_sec i64) ResolvedMinute {
 	if s.dst_policy == .fixed_offset || s.num_transitions == 0 {
 		off_m := s.tz_offset_minutes
-		return true, local_naive_sec - i64(off_m) * 60, off_m
+		return ResolvedMinute{
+			valid:      true
+			utc_sec:    local_naive_sec - i64(off_m) * 60
+			offset_min: off_m
+		}
 	}
-	mut active_off := s.tz_offset_minutes
-	first := s.transitions.at(0) or {
-		unsafe { err.free() }
-		return true, local_naive_sec - i64(active_off) * 60, active_off
-	}
-	active_off = first.old_offset_minutes
-
-	for i in 0 .. s.num_transitions {
-		tr := s.transitions.at(i) or {
-			unsafe { err.free() }
-			break
+	if s.transitions_local_ordered {
+		mut lo := 0
+		mut hi := s.num_transitions
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			tr := s.transitions.at(mid) or {
+				errors.destroy_error(err)
+				break
+			}
+			old_local := tr.utc_epoch_sec + i64(tr.old_offset_minutes) * 60
+			new_local := tr.utc_epoch_sec + i64(tr.new_offset_minutes) * 60
+			hi_local := if old_local > new_local { old_local } else { new_local }
+			if hi_local <= local_naive_sec {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo == s.num_transitions {
+			last := s.transitions.at(s.num_transitions - 1) or {
+				errors.destroy_error(err)
+				off_m := s.tz_offset_minutes
+				return ResolvedMinute{
+					valid:      true
+					utc_sec:    local_naive_sec - i64(off_m) * 60
+					offset_min: off_m
+				}
+			}
+			off_m := last.new_offset_minutes
+			return ResolvedMinute{
+				valid:      true
+				utc_sec:    local_naive_sec - i64(off_m) * 60
+				offset_min: off_m
+			}
+		}
+		tr := s.transitions.at(lo) or {
+			errors.destroy_error(err)
+			off_m := s.tz_offset_minutes
+			return ResolvedMinute{
+				valid:      true
+				utc_sec:    local_naive_sec - i64(off_m) * 60
+				offset_min: off_m
+			}
 		}
 		old_local := tr.utc_epoch_sec + i64(tr.old_offset_minutes) * 60
 		new_local := tr.utc_epoch_sec + i64(tr.new_offset_minutes) * 60
+		lo_local := if old_local < new_local { old_local } else { new_local }
+		if local_naive_sec < lo_local {
+			off_m := tr.old_offset_minutes
+			return ResolvedMinute{
+				valid:      true
+				utc_sec:    local_naive_sec - i64(off_m) * 60
+				offset_min: off_m
+			}
+		}
 		if tr.new_offset_minutes > tr.old_offset_minutes {
-			// Spring-forward gap: [old_local, new_local)
-			if local_naive_sec >= old_local && local_naive_sec < new_local {
-				if s.dst_policy == .skip_nonexistent_and_first_ambiguous {
-					return false, 0, 0
-				}
-				// .shift_forward_and_first_ambiguous: shifts by (new_off - old_off),
-				// so UTC instant is local_naive_sec - old_off * 60 at new_offset_minutes.
-				return true, local_naive_sec - i64(tr.old_offset_minutes) * 60, tr.new_offset_minutes
+			if s.dst_policy == .skip_nonexistent_and_first_ambiguous {
+				return ResolvedMinute{}
 			}
-			if local_naive_sec >= new_local {
-				active_off = tr.new_offset_minutes
+			// Shift forward by transition delta; resolve active UTC offset at the resulting
+			// instant so chained spring-forward transitions never report an inactive offset.
+			cand_utc := local_naive_sec - i64(tr.old_offset_minutes) * 60
+			cand_off := s.offset_at_utc(cand_utc)
+			return ResolvedMinute{
+				valid:         true
+				utc_sec:       cand_utc
+				offset_min:    cand_off
+				in_spring_gap: true
 			}
-		} else if tr.new_offset_minutes < tr.old_offset_minutes {
-			// Fall-back overlap: [new_local, old_local) -> fires strictly on first occurrence (old_offset_minutes).
-			if local_naive_sec >= new_local && local_naive_sec < old_local {
-				return true, local_naive_sec - i64(tr.old_offset_minutes) * 60, tr.old_offset_minutes
-			}
-			if local_naive_sec >= old_local {
-				active_off = tr.new_offset_minutes
-			}
+		}
+		return ResolvedMinute{
+			valid:      true
+			utc_sec:    local_naive_sec - i64(tr.old_offset_minutes) * 60
+			offset_min: tr.old_offset_minutes
+		}
+	}
+
+	// Fallback for overlapping synthetic transitions: bisect the minimal UTC segment
+	// window [first_idx, end_idx] that can possibly contain local_naive_sec, then
+	// check actual UTC segment membership in strictly ascending UTC order so we always
+	// pick the earliest true UTC occurrence before applying nonexistent-time policy.
+	min_off_sec := i64(s.min_offset_minutes) * 60
+	max_off_sec := i64(s.max_offset_minutes) * 60
+	mut first_idx := 0
+	mut hi1 := s.num_transitions
+	for first_idx < hi1 {
+		mid := first_idx + (hi1 - first_idx) / 2
+		tr := s.transitions.at(mid) or {
+			errors.destroy_error(err)
+			break
+		}
+		if tr.utc_epoch_sec + max_off_sec <= local_naive_sec {
+			first_idx = mid + 1
 		} else {
-			if local_naive_sec >= new_local {
-				active_off = tr.new_offset_minutes
+			hi1 = mid
+		}
+	}
+	mut end_idx := first_idx
+	mut hi2 := s.num_transitions
+	for end_idx < hi2 {
+		mid := end_idx + (hi2 - end_idx) / 2
+		tr := s.transitions.at(mid) or {
+			errors.destroy_error(err)
+			break
+		}
+		if tr.utc_epoch_sec + min_off_sec <= local_naive_sec {
+			end_idx = mid + 1
+		} else {
+			hi2 = mid
+		}
+	}
+
+	for seg := first_idx; seg <= end_idx; seg++ {
+		mut seg_off := s.tz_offset_minutes
+		mut lo_ok := true
+		mut hi_ok := true
+		mut seg_start := i64(0)
+		mut seg_end := i64(0)
+		if seg == 0 {
+			first := s.transitions.at(0) or {
+				errors.destroy_error(err)
+				break
+			}
+			seg_off = first.old_offset_minutes
+			seg_end = first.utc_epoch_sec
+		} else {
+			prev := s.transitions.at(seg - 1) or {
+				errors.destroy_error(err)
+				break
+			}
+			seg_off = prev.new_offset_minutes
+			seg_start = prev.utc_epoch_sec
+			if seg < s.num_transitions {
+				next_tr := s.transitions.at(seg) or {
+					errors.destroy_error(err)
+					break
+				}
+				seg_end = next_tr.utc_epoch_sec
+			}
+		}
+		cand_utc := local_naive_sec - i64(seg_off) * 60
+		if seg > 0 {
+			lo_ok = cand_utc >= seg_start
+		}
+		if seg < s.num_transitions {
+			hi_ok = cand_utc < seg_end
+		}
+		if lo_ok && hi_ok {
+			return ResolvedMinute{
+				valid:      true
+				utc_sec:    cand_utc
+				offset_min: seg_off
 			}
 		}
 	}
-	return true, local_naive_sec - i64(active_off) * 60, active_off
+
+	// No actual UTC segment contains local_naive_sec: local time is genuinely nonexistent.
+	if s.dst_policy == .skip_nonexistent_and_first_ambiguous {
+		return ResolvedMinute{}
+	}
+	for i in first_idx .. end_idx {
+		tr := s.transitions.at(i) or {
+			errors.destroy_error(err)
+			break
+		}
+		if tr.new_offset_minutes > tr.old_offset_minutes {
+			old_local := tr.utc_epoch_sec + i64(tr.old_offset_minutes) * 60
+			new_local := tr.utc_epoch_sec + i64(tr.new_offset_minutes) * 60
+			if local_naive_sec >= old_local && local_naive_sec < new_local {
+				cand_utc := local_naive_sec - i64(tr.old_offset_minutes) * 60
+				cand_off := s.offset_at_utc(cand_utc)
+				return ResolvedMinute{
+					valid:         true
+					utc_sec:       cand_utc
+					offset_min:    cand_off
+					in_spring_gap: true
+				}
+			}
+		}
+	}
+	return ResolvedMinute{}
 }
 
-// next_after returns the earliest civil Timestamp strictly after `after` matching the schedule.
-pub fn (s &Schedule) next_after(after clock.Timestamp) !clock.Timestamp {
+fn (s &Schedule) search_next_after(after clock.Timestamp, bounded bool, budget SearchBudget) !clock.Timestamp {
 	if !s.initialized {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized schedule')
 	}
 	if !after.is_valid() {
 		return errors.new_literal(err_invalid_input, .invalid_input, 'invalid after timestamp')
 	}
+	if bounded && (budget.max_day_probes <= 0 || budget.max_candidates <= 0) {
+		return errors.new_literal(err_invalid_input, .invalid_input, 'search budget bounds must be >= 1')
+	}
 	after_utc := after.unix_seconds()
-	start_off := s.offset_at_utc(after_utc)
-	// Start 1 day prior in local time to safely cover any negative offset / DST edge,
-	// clamping against i64 overflow/underflow.
-	off_sec := i64(start_off) * 60
-	mut start_local := after_utc
-	if off_sec >= 0 {
-		if start_local > max_i64 - off_sec {
-			start_local = max_i64
-		} else {
-			start_local += off_sec
-		}
-	} else {
-		if start_local < min_i64 - off_sec {
-			start_local = min_i64
-		} else {
-			start_local += off_sec
-		}
+	mut rem_60 := after_utc % 60
+	if rem_60 < 0 {
+		rem_60 += 60
 	}
-	if start_local < min_i64 + 86400 {
-		start_local = min_i64
-	} else {
-		start_local -= 86400
+	delta_min := i64(60) - rem_60
+	if after_utc > max_i64 - delta_min {
+		return errors.new_literal(err_no_next_run, .not_found, 'no matching civil time within 400-year window')
 	}
-	mut start_day := start_local / 86400
-	if start_local % 86400 < 0 {
-		start_day--
-	}
-	// Clamp day bounds to avoid sched_civil_from_days overflow on extreme inputs.
-	if start_day < -719530 {
-		start_day = -719530
-	}
-	// 400 Gregorian years = 146097 days.
-	end_day := if start_day > max_i64 - 146098 { max_i64 } else { start_day + 146098 }
+	earliest_possible_utc := after_utc + delta_min
 
+	max_off_sec := i64(s.max_offset_minutes) * 60
+	min_local_sec := s.min_local_start_sec(after_utc)
+	anchor_off_sec := i64(s.offset_at_utc(after_utc)) * 60
+	anchor_local_sec := sat_add_i64(after_utc, anchor_off_sec)
+
+	mut start_day := floor_div_86400(min_local_sec)
+	if start_day < min_civil_day {
+		start_day = min_civil_day
+	}
+	anchor_day := floor_div_86400(anchor_local_sec)
+	mut end_day := sat_add_i64(anchor_day, gregorian_400y_days)
+	if end_day > max_civil_day {
+		end_day = max_civil_day
+	}
+	if start_day > end_day {
+		return errors.new_literal(err_no_next_run, .not_found, 'no matching civil time within 400-year window')
+	}
+
+	mut day_probes := 0
+	mut candidates_used := 0
 	mut has_best := false
+	mut confirmed := false
 	mut best_utc := i64(0)
 	mut best_off := 0
-	mut stop_after_day := i64(0)
+	mut confirm_limit_local := i64(0)
+	mut confirm_end_day := i64(0)
 
 	for d := start_day; d <= end_day; d++ {
-		if has_best && d > stop_after_day {
+		if has_best && d > confirm_end_day {
+			confirmed = true
 			break
 		}
+		if bounded && day_probes >= budget.max_day_probes {
+			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'schedule day probe budget exceeded')
+		}
+		day_probes++
+
 		year, month, day := sched_civil_from_days(d)
-		if year < 0 || year > 9999 {
+		if year < 0 {
 			continue
+		}
+		if year > 9999 {
+			break
 		}
 		if (s.months & (u16(1) << u16(month))) == 0 {
 			continue
@@ -1666,46 +1933,93 @@ pub fn (s &Schedule) next_after(after clock.Timestamp) !clock.Timestamp {
 			if (s.hours & (u32(1) << u32(hh))) == 0 {
 				continue
 			}
+			hour_sec := day_sec + i64(hh) * 3600
+			if hour_sec + 3540 < min_local_sec {
+				continue
+			}
+			if has_best && hour_sec > confirm_limit_local {
+				confirmed = true
+				break
+			}
 			for mm in 0 .. 60 {
 				if (s.mins & (u64(1) << u64(mm))) == 0 {
 					continue
 				}
-				local_naive := day_sec + i64(hh) * 3600 + i64(mm) * 60
-				valid, cand_utc, cand_off := s.resolve_local_minute(local_naive)
-				if valid && cand_utc > after_utc {
-					if s.dst_policy != .shift_forward_and_first_ambiguous {
-						off_k := if cand_off == 0 && s.dst_policy == .fixed_offset {
-							clock.OffsetKind.utc_z
-						} else {
-							clock.OffsetKind.fixed_offset
-						}
-						ts := clock.new_timestamp(cand_utc, 0, cand_off, off_k, 0, after.source()) or {
-							unsafe { err.free() }
-							return errors.new_literal(err_no_next_run, .not_found, 'resulting timestamp out of range')
-						}
-						return ts
-					}
-					if !has_best {
+				local_naive := hour_sec + i64(mm) * 60
+				if local_naive < min_local_sec {
+					continue
+				}
+				if has_best && local_naive > confirm_limit_local {
+					confirmed = true
+					break
+				}
+				if bounded && candidates_used >= budget.max_candidates {
+					return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'schedule candidate evaluation budget exceeded')
+				}
+				candidates_used++
+				res := s.resolve_local_minute_ex(local_naive)
+				if res.valid && res.utc_sec > after_utc {
+					if res.utc_sec == earliest_possible_utc {
+						best_utc = res.utc_sec
+						best_off = res.offset_min
 						has_best = true
-						best_utc = cand_utc
-						best_off = cand_off
-						stop_after_day = d + 1
-					} else if cand_utc < best_utc {
-						best_utc = cand_utc
-						best_off = cand_off
+						confirmed = true
+						break
+					}
+					if s.transitions_local_ordered && !res.in_spring_gap {
+						if !has_best || res.utc_sec < best_utc {
+							best_utc = res.utc_sec
+							best_off = res.offset_min
+						}
+						has_best = true
+						confirmed = true
+						break
+					}
+					if !has_best || res.utc_sec < best_utc {
+						has_best = true
+						best_utc = res.utc_sec
+						best_off = res.offset_min
+						confirm_limit_local = sat_add_i64(best_utc, max_off_sec - 1)
+						confirm_end_day = floor_div_86400(confirm_limit_local)
 					}
 				}
 			}
+			if confirmed {
+				break
+			}
+		}
+		if confirmed {
+			break
 		}
 	}
 	if has_best {
-		ts := clock.new_timestamp(best_utc, 0, best_off, .fixed_offset, 0, after.source()) or {
-			unsafe { err.free() }
+		off_k := if best_off == 0 && s.dst_policy == .fixed_offset {
+			clock.OffsetKind.utc_z
+		} else {
+			clock.OffsetKind.fixed_offset
+		}
+		ts := clock.new_timestamp(best_utc, 0, best_off, off_k, 0, after.source()) or {
+			errors.destroy_error(err)
 			return errors.new_literal(err_no_next_run, .not_found, 'resulting timestamp out of range')
 		}
 		return ts
 	}
 	return errors.new_literal(err_no_next_run, .not_found, 'no matching civil time within 400-year window')
+}
+
+// next_after returns the earliest civil Timestamp strictly after `after` matching the schedule.
+pub fn (s &Schedule) next_after(after clock.Timestamp) !clock.Timestamp {
+	return s.search_next_after(after, false, SearchBudget{})
+}
+
+// next_after_bounded returns the earliest civil Timestamp strictly after `after` matching the
+// schedule while bounding both civil-day probes (budget.max_day_probes) and minute-candidate
+// evaluations (budget.max_candidates). Rejects zero or negative bounds with err_invalid_input,
+// fails closed with err_limit_exceeded without returning a provisional best candidate if either
+// bound is exhausted before the earliest match is confirmed, and returns err_no_next_run when
+// no occurrence exists in the 400-year Gregorian window (years 0000..9999) within budget.
+pub fn (s &Schedule) next_after_bounded(after clock.Timestamp, budget SearchBudget) !clock.Timestamp {
+	return s.search_next_after(after, true, budget)
 }
 
 // destroy releases owned transition storage idempotently.
@@ -1717,5 +2031,8 @@ pub fn (mut s Schedule) destroy() {
 		s.transitions.destroy()
 	}
 	s.num_transitions = 0
+	s.min_offset_minutes = 0
+	s.max_offset_minutes = 0
+	s.transitions_local_ordered = false
 	s.initialized = false
 }

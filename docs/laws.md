@@ -141,11 +141,16 @@ independent models (never reusing internal production predicates as oracles).
   `.canceled`; a second cancel yields `.already_canceled`; canceling after
   firing yields `.already_fired`; canceling an evicted tombstone yields
   `.stale`; cross-scheduler `JobId` fails with `err_scheduler_mismatch`.
-- **Cron & DST brute-force oracle:** For randomized valid 5-field cron
-  expressions, leap-year dates (Feb 29), fixed offsets, and explicit
-  spring-forward / fall-back `DstTransition` tables, `Schedule.next_after(t)`
-  equals the first matching civil minute found by an independent
-  minute-by-minute brute-force scanner.
+- **Cron & DST brute-force oracle & budget monotonicity law:** For valid
+  5-field cron expressions, leap/non-leap century dates (Feb 29 across 2024,
+  2096 -> 2104, 2400), fixed offsets, multi-year 200-transition DST tables,
+  extreme synthetic `-23:00 -> +23:00` jumps, and overlapping synthetic
+  transitions, `Schedule.next_after(t)` and `Schedule.next_after_bounded(t, b)`
+  equal the earliest matching UTC occurrence found by an independent
+  linear-scan minute-by-minute brute-force oracle. Sweeping `(max_day_probes,
+  max_candidates)` satisfies monotonicity: every budget below the confirmation
+  threshold fails closed with `err_limit_exceeded` and never returns a
+  provisional best timestamp.
 
 ## 8. `tasks.resilience` (`resilience/resilience_laws_test.v`)
 
