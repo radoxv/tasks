@@ -366,16 +366,13 @@ fn test_bulkhead_bounds_release_and_lifetime_after_destroy() {
 	assert !p1.is_active() && !p2.is_active()
 }
 
-fn head_waiter_worker(bh_ptr &Bulkhead, ctx_ptr &bctx.Context, sem_ptr &sync.Semaphore, got_code &int) {
+fn head_waiter_worker(bh_ptr &Bulkhead, ctx_ptr &bctx.Context, sem_ptr &sync.Semaphore, got_code &u64) {
 	mut bh := unsafe { &Bulkhead(bh_ptr) }
 	mut ctx := unsafe { &bctx.Context(ctx_ptr) }
 	mut sem := unsafe { &sync.Semaphore(sem_ptr) }
 	sem.post()
 	mut p := bh.acquire(mut ctx) or {
-		unsafe {
-			mut g := &int(got_code)
-			*g = errors.code_of(err)
-		}
+		stdatomic.store_u64(got_code, u64(errors.code_of(err)))
 		unsafe { err.free() }
 		return
 	}
@@ -415,7 +412,7 @@ fn test_bulkhead_head_waiter_cancel_grant_forwarding() {
 	}
 	mut s1 := sync.new_semaphore()
 	mut s2 := sync.new_semaphore()
-	mut code_arr := []int{len: 1}
+	mut code_arr := []u64{len: 1}
 	mut ok2_arr := []u64{len: 1}
 
 	mut bh_c1_box := &Bulkhead{}
@@ -437,18 +434,30 @@ fn test_bulkhead_head_waiter_cancel_grant_forwarding() {
 
 	t1 := spawn head_waiter_worker(bh_c1_box, c1_box, s1, unsafe { &code_arr[0] })
 	s1.wait()
-	time.sleep(5 * time.millisecond)
+	for _ in 0 .. 500 {
+		if bh.stats().waiting >= 1 {
+			break
+		}
+		time.sleep(1 * time.millisecond)
+	}
+	assert bh.stats().waiting == 1
 
 	t2 := spawn second_waiter_worker(bh_c2_box, s2, unsafe { &ok2_arr[0] })
 	s2.wait()
-	time.sleep(5 * time.millisecond)
+	for _ in 0 .. 500 {
+		if bh.stats().waiting >= 2 {
+			break
+		}
+		time.sleep(1 * time.millisecond)
+	}
+	assert bh.stats().waiting == 2
 
 	cancel1.cancel()
 	p0.release()
 
 	t1.wait()
 	t2.wait()
-	assert code_arr[0] == err_canceled
+	assert stdatomic.load_u64(unsafe { &code_arr[0] }) == u64(err_canceled)
 	assert stdatomic.load_u64(unsafe { &ok2_arr[0] }) == 1
 	assert bh.in_use() == 0
 
@@ -782,4 +791,158 @@ fn test_limiter_acquire_waits_validates_and_cancels() {
 		assert errors.code_of(err) == err_deadline_exceeded
 		errors.destroy_error(err)
 	}
+}
+
+struct OverflowAdvanceCtx {
+mut:
+	mc       &bclock.ManualClock = unsafe { nil }
+	start_s  &sync.Semaphore     = unsafe { nil }
+	stop_adv u64
+}
+
+fn overflow_clock_advancer(ctx_in &OverflowAdvanceCtx) {
+	mut c := unsafe { &OverflowAdvanceCtx(ctx_in) }
+	c.start_s.wait()
+	// Give wait_for_backoff time to capture start_ns, then advance in bounded 2e17 ns steps
+	// (up to 85 steps = 1.7e19 ns < max_u64) so attempt 1 completes even under heavy scheduler load.
+	time.sleep(10 * time.millisecond)
+	step := time.Duration(200_000_000_000_000_000)
+	for _ in 0 .. 85 {
+		if stdatomic.load_u64(&c.stop_adv) != 0 {
+			break
+		}
+		c.mc.advance(step) or {
+			errors.destroy_error(err)
+			break
+		}
+		time.sleep(1 * time.millisecond)
+	}
+}
+
+fn overflow_op_cb(mut _ bctx.Context, attempt int, data voidptr) !int {
+	mut c := unsafe { &OverflowAdvanceCtx(data) }
+	if attempt >= 2 {
+		stdatomic.store_u64(&c.stop_adv, 1)
+	}
+	return errors.new_literal(91001, .unavailable, 'always transient')
+}
+
+fn overflow_pred_cb(_ IError, data voidptr) bool {
+	mut c := unsafe { &OverflowAdvanceCtx(data) }
+	if stdatomic.load_u64(&c.stop_adv) == 0 {
+		c.start_s.post()
+	}
+	return true
+}
+
+fn test_retry_total_delay_overflow_fails_before_sleeping_and_preserves_budget() {
+	mut mc_box := &bclock.ManualClock{}
+	mc_tmp := make_manual_clock(0)
+	unsafe {
+		*mc_box = mc_tmp
+	}
+	defer {
+		mc_box.destroy()
+		unsafe { free(mc_box) }
+	}
+	src := mc_box.monotonic_source() or { panic(err) }
+	half_plus_100 := u64(max_i64) + 100
+	policy := RetryPolicy{
+		max_attempts:  3
+		base_delay_ns: half_plus_100
+		max_delay_ns:  half_plus_100
+		backoff:       .fixed
+		jitter:        .none
+		seed:          1
+		idempotency:   .idempotent_only
+		clock:         src
+		poll_step:     time.millisecond
+	}
+	mut bg := bctx.background()
+	mut ctx, mut cancel := bctx.with_timeout_bounded(mut bg, 2 * time.second, 4, 4) or {
+		panic(err)
+	}
+	defer {
+		cancel.close()
+		ctx.destroy()
+	}
+	mut budget := resources.new_quota(resources.finite_limit(2)) or { panic(err) }
+	mut start_s := sync.new_semaphore()
+	defer {
+		start_s.destroy()
+		unsafe { free(start_s) }
+	}
+	mut adv_ctx := &OverflowAdvanceCtx{
+		mc:      mc_box
+		start_s: start_s
+	}
+	defer {
+		unsafe { free(adv_ctx) }
+	}
+	t := spawn overflow_clock_advancer(adv_ctx)
+	mut stats := RetryStats{}
+	if _ := retry_run_with_budget[int](mut ctx, policy, mut budget, overflow_pred_cb,
+		voidptr(adv_ctx), overflow_op_cb, voidptr(adv_ctx), mut &stats)
+	{
+		stdatomic.store_u64(&adv_ctx.stop_adv, 1)
+		start_s.post()
+		t.wait()
+		assert false
+	} else {
+		stdatomic.store_u64(&adv_ctx.stop_adv, 1)
+		start_s.post()
+		t.wait()
+		assert errors.code_of(err) == err_overflow
+		assert errors.category_of(err) == .invalid_input
+		errors.destroy_error(err)
+	}
+	assert stats.attempts == 2
+	assert stats.total_delay_ns == half_plus_100
+	assert budget.used() == 1
+}
+
+fn test_bulkhead_cancel_cb_preserves_deadline_exceeded_cause() {
+	mut w := &BulkheadWaiter{
+		sem:      sync.new_semaphore()
+		in_queue: true
+	}
+	defer {
+		free_waiter(w)
+	}
+	bulkhead_cancel_cb(bctx.err_deadline_exceeded, voidptr(w))
+	assert stdatomic.load_u64(&w.canceled) == u64(bctx.err_deadline_exceeded)
+	assert select_bulkhead_cancel_cause(0, bctx.err_deadline_exceeded) == bctx.err_deadline_exceeded
+	assert select_bulkhead_cancel_cause(bctx.err_canceled, bctx.err_deadline_exceeded) == bctx.err_canceled
+	assert select_bulkhead_cancel_cause(0, 0) == 0
+
+	mut bh := new_bulkhead(BulkheadConfig{
+		max_concurrent: 1
+		max_waiters:    2
+		max_callbacks:  4
+	}) or { panic(err) }
+	defer {
+		bh.destroy()
+	}
+	mut p0, ok0 := bh.try_acquire() or { panic(err) }
+	assert ok0
+	defer {
+		p0.release()
+	}
+
+	mut bg := bctx.background()
+	mut tctx, mut tcan := bctx.with_timeout_bounded(mut bg, 15 * time.millisecond, 4,
+		2) or { panic(err) }
+	defer {
+		tcan.close()
+		tctx.destroy()
+	}
+	if mut p := bh.acquire(mut tctx) {
+		p.release()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_deadline_exceeded
+		assert errors.category_of(err) == .timeout
+		errors.destroy_error(err)
+	}
+	assert bh.stats().waiting == 0
 }

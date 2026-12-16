@@ -1780,3 +1780,344 @@ fn test_join_group_nesting_depth_limit_fails_closed() {
 		assert false
 	}
 }
+
+struct ConcForkStopShared {
+mut:
+	sched        Scheduler
+	jg           JoinGroup
+	admitted_ok  u64
+	ran_count    u64
+	stop_flag    u64
+	bad_order    &u64 = unsafe { nil }
+	unexpected_e u64
+}
+
+struct ConcForkStopData {
+mut:
+	shared      &ConcForkStopShared = unsafe { nil }
+	started_sem &sync.Semaphore     = unsafe { nil }
+}
+
+fn conc_stop_noop_work(mut _ WorkerLocal, mut _ bctx.Context, ud voidptr) ! {
+	mut cnt := unsafe { &u64(ud) }
+	stdatomic.add_u64(cnt, 1)
+}
+
+fn conc_forker_worker(arg_in &ConcForkStopData) {
+	mut d := unsafe { &ConcForkStopData(arg_in) }
+	mut sh := d.shared
+	d.started_sem.post()
+	for i := 0; i < 64; i++ {
+		if stdatomic.load_u64(&sh.sched.state.closed_flag) == 1 {
+			if !sh.sched.state.global_q.is_closed() {
+				stdatomic.store_u64(sh.bad_order, 1)
+			}
+			break
+		}
+		if stdatomic.load_u64(&sh.stop_flag) != 0 {
+			break
+		}
+		if _ := sh.jg.fork(conc_stop_noop_work, voidptr(&sh.ran_count)) {
+			stdatomic.add_u64(&sh.admitted_ok, 1)
+		} else {
+			code := errors.code_of(err)
+			errors.destroy_error(err)
+			if code == err_closed {
+				break
+			}
+			if code != err_full {
+				stdatomic.store_u64(&sh.unexpected_e, u64(code))
+				break
+			}
+			time.sleep(100 * time.microsecond)
+		}
+	}
+}
+
+fn conc_close_order_observer(arg_in &ConcForkStopData) {
+	mut d := unsafe { &ConcForkStopData(arg_in) }
+	mut sh := d.shared
+	d.started_sem.post()
+	for stdatomic.load_u64(&sh.sched.state.closed_flag) == 0 {
+		if stdatomic.load_u64(&sh.stop_flag) != 0 {
+			return
+		}
+	}
+	if !sh.sched.state.global_q.is_closed() {
+		stdatomic.store_u64(sh.bad_order, 1)
+	}
+}
+
+fn test_scheduler_stop_concurrent_fork_no_lost_task_or_deadlock() {
+	mut bg := bctx.background()
+	mut bad_order_arr := []u64{len: 1, cap: 1}
+	defer {
+		unsafe { bad_order_arr.free() }
+	}
+	mut total_admitted := u64(0)
+	for _ in 0 .. 48 {
+		mut sh := &ConcForkStopShared{
+			bad_order: unsafe { &bad_order_arr[0] }
+		}
+		sh.sched = new_scheduler(SchedulerConfig{
+			worker_count:          1
+			deque_capacity:        8
+			global_queue_capacity: 64
+			max_callbacks:         8
+			max_children:          8
+		}) or {
+			errors.destroy_error(err)
+			unsafe { free(sh) }
+			assert false
+			return
+		}
+		sh.sched.start() or {
+			errors.destroy_error(err)
+			sh.sched.destroy()
+			unsafe { free(sh) }
+			assert false
+			return
+		}
+		sh.jg = sh.sched.new_join_group(mut bg, JoinGroupConfig{
+			max_tasks:     128
+			error_policy:  .collect_all
+			max_callbacks: 8
+			max_children:  8
+		}) or {
+			errors.destroy_error(err)
+			sh.sched.destroy()
+			unsafe { free(sh) }
+			assert false
+			return
+		}
+		mut sem1 := sync.new_semaphore()
+		mut sem2 := sync.new_semaphore()
+		mut sem3 := sync.new_semaphore()
+		mut d1 := &ConcForkStopData{
+			shared:      sh
+			started_sem: sem1
+		}
+		mut d2 := &ConcForkStopData{
+			shared:      sh
+			started_sem: sem2
+		}
+		mut d3 := &ConcForkStopData{
+			shared:      sh
+			started_sem: sem3
+		}
+		t1 := spawn conc_forker_worker(d1)
+		t2 := spawn conc_forker_worker(d2)
+		t3 := spawn conc_close_order_observer(d3)
+		sem1.wait()
+		sem2.wait()
+		sem3.wait()
+		sh.sched.stop(.drain) or {
+			errors.destroy_error(err)
+			assert false
+		}
+		stdatomic.store_u64(&sh.stop_flag, 1)
+		t1.wait()
+		t2.wait()
+		t3.wait()
+
+		// All workers have joined after stop(.drain); any stranded task leaves pending > 0.
+		assert stdatomic.load_u64(&sh.unexpected_e) == 0
+		assert stdatomic.load_u64(&sh.jg.state.pending) == 0
+
+		mut wctx, mut wcan := bctx.with_timeout(mut bg, 2 * time.second, bctx.ContextOptions{
+			max_callbacks: 4
+			max_children:  4
+		}) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		sh.jg.wait(mut wctx) or {
+			errors.destroy_error(err)
+			assert false
+		}
+		wcan.close()
+		wctx.destroy()
+
+		ok_n := stdatomic.load_u64(&sh.admitted_ok)
+		total_admitted += ok_n
+		ran_n := stdatomic.load_u64(&sh.ran_count)
+		assert ran_n == ok_n
+		st := sh.sched.stats()
+		assert st.executed == ok_n
+		assert st.submitted == st.executed + st.failed + st.discarded
+
+		sh.jg.destroy()
+		sh.sched.destroy()
+		sem1.destroy()
+		sem2.destroy()
+		sem3.destroy()
+		unsafe {
+			free(d1)
+			free(d2)
+			free(d3)
+			free(sem1)
+			free(sem2)
+			free(sem3)
+			free(sh)
+		}
+	}
+	assert total_admitted > 0
+	assert stdatomic.load_u64(unsafe { &bad_order_arr[0] }) == 0
+}
+
+fn test_work_deque_index_exhaustion_fails_closed() {
+	mut dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	assert !isnil(dq)
+	unsafe {
+		*dq = new_work_deque[int](WorkDequeConfig{
+			capacity:     2
+			max_stealers: 1
+		}) or {
+			errors.destroy_error(err)
+			free(voidptr(dq))
+			assert false
+			return
+		}
+	}
+	stdatomic.store_u64(&dq.state.top, max_u64)
+	stdatomic.store_u64(&dq.state.bottom, max_u64)
+	if _ := dq.try_push_bottom(42) {
+		dq.destroy()
+		unsafe { free(voidptr(dq)) }
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		assert errors.category_of(err) == .limit_exceeded
+		errors.destroy_error(err)
+	}
+	assert stdatomic.load_u64(&dq.state.top) == max_u64
+	assert stdatomic.load_u64(&dq.state.bottom) == max_u64
+	dq.destroy()
+	unsafe { free(voidptr(dq)) }
+}
+
+struct Depth64SelfWaitCtx {
+	depth     int
+	max_depth int
+mut:
+	sched        Scheduler
+	ext_jg       &JoinGroup = unsafe { nil }
+	self_wait_rc u64
+}
+
+fn depth64_ext_self_wait_task(mut _ WorkerLocal, mut ctx bctx.Context, ud voidptr) ! {
+	mut d := unsafe { &Depth64SelfWaitCtx(ud) }
+	if _ := d.ext_jg.wait(mut ctx) {
+	} else {
+		stdatomic.store_u64(&d.self_wait_rc, u64(errors.code_of(err)))
+		errors.destroy_error(err)
+	}
+}
+
+fn depth64_chain_task(mut local WorkerLocal, mut ctx bctx.Context, ud voidptr) ! {
+	mut d := unsafe { &Depth64SelfWaitCtx(ud) }
+	if d.depth >= d.max_depth {
+		// Worker group stack is now at max_worker_group_depth (64).
+		// Forking into a pre-existing unrelated group and helping wait on it MUST NOT
+		// silently drop ext_jg.group_id from the stack; ext_jg's task calling ext_jg.wait()
+		// must still be rejected with err_nested_deadlock instead of deadlocking.
+		d.ext_jg.fork_local(mut local, depth64_ext_self_wait_task, ud)!
+		d.ext_jg.wait(mut ctx)!
+		return
+	}
+	mut child_jg := d.sched.new_join_group(mut ctx, JoinGroupConfig{
+		max_tasks:     1
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	})!
+	defer {
+		child_jg.destroy()
+	}
+	mut next_d := &Depth64SelfWaitCtx{
+		depth:     d.depth + 1
+		max_depth: d.max_depth
+		sched:     d.sched
+		ext_jg:    d.ext_jg
+	}
+	defer {
+		unsafe { free(next_d) }
+	}
+	child_jg.fork_local(mut local, depth64_chain_task, voidptr(next_d))!
+	child_jg.wait(mut ctx)!
+	rc := stdatomic.load_u64(&next_d.self_wait_rc)
+	if rc != 0 {
+		stdatomic.store_u64(&d.self_wait_rc, rc)
+	}
+}
+
+fn test_join_group_depth_64_helping_unrelated_group_detects_self_wait_deadlock() {
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          1
+		deque_capacity:        128
+		global_queue_capacity: 128
+		max_callbacks:         8
+		max_children:          8
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		s.destroy()
+	}
+	s.start() or {
+		errors.destroy_error(err)
+		assert false
+	}
+	mut bg := bctx.background()
+	mut ext_jg := s.new_join_group(mut bg, JoinGroupConfig{
+		max_tasks:     2
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		ext_jg.destroy()
+	}
+	mut root_jg := s.new_join_group(mut bg, JoinGroupConfig{
+		max_tasks:     1
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		root_jg.destroy()
+	}
+	mut d := &Depth64SelfWaitCtx{
+		depth:     1
+		max_depth: max_worker_group_depth
+		sched:     s
+		ext_jg:    &ext_jg
+	}
+	defer {
+		unsafe { free(d) }
+	}
+	root_jg.fork(depth64_chain_task, voidptr(d)) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	root_jg.wait(mut bg) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	assert stdatomic.load_u64(&d.self_wait_rc) == u64(err_nested_deadlock)
+	s.stop(.drain) or {
+		errors.destroy_error(err)
+		assert false
+	}
+}

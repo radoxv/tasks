@@ -157,7 +157,7 @@ mutex-synchronized and safe from other threads while `Reactor` is alive.
    identifies the completed `CompletionHandle.id()` even when multiple ops
    share the same `token`. Callers keep `[buf_ptr .. buf_ptr + buf_len)` and
    `user_data` live until that `.completion` event, `cancel_completion() ==
-   true`, or `Reactor.destroy()`.
+   true`, or last-handle `Reactor.destroy()`.
 4. **Clock-domain honesty:** `wait_into()` rejects `ctx` from a different clock
    domain (`err_clock_domain_mismatch`). On `ManualClock`, timers fire
    deterministically on `advance()` + `wait_into()` without wall-clock jumps.

@@ -1257,3 +1257,101 @@ fn test_pool_for_each_guided_stop_cancel_now_never_returns_false_success() {
 	st := p.stats()
 	assert st.completed + st.failed + st.discarded == st.submitted
 }
+
+struct ForEachCancelRaceArg {
+mut:
+	pool      Pool
+	started   &sync.Semaphore = unsafe { nil }
+	done      &sync.Semaphore = unsafe { nil }
+	err_code  int
+	completed u64
+}
+
+fn for_each_count_chunk(mut _ bctx.Context, _ Partition, ud voidptr) ! {
+	mut arg := unsafe { &ForEachCancelRaceArg(ud) }
+	stdatomic.add_u64(&arg.completed, 1)
+}
+
+fn for_each_cancel_runner(arg_in &ForEachCancelRaceArg) {
+	mut arg := unsafe { &ForEachCancelRaceArg(arg_in) }
+	mut bg := bctx.background()
+	arg.started.post()
+	arg.pool.for_each(mut bg, BatchOptions{
+		chunk_size:    1
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}, 64, for_each_count_chunk, voidptr(arg)) or {
+		arg.err_code = errors.code_of(err)
+		errors.destroy_error(err)
+	}
+	arg.done.post()
+}
+
+fn test_pool_for_each_stop_cancel_now_never_returns_false_success() {
+	for _ in 0 .. 48 {
+		mut p := new_pool(PoolConfig{
+			worker_count:   2
+			queue_capacity: 64
+			max_callbacks:  4
+			max_children:   4
+		}) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		p.start() or {
+			errors.destroy_error(err)
+			p.destroy()
+			assert false
+			return
+		}
+		mut started := sync.new_semaphore()
+		mut done := sync.new_semaphore()
+		mut arg := &ForEachCancelRaceArg{
+			pool:    p.clone_handle() or {
+				errors.destroy_error(err)
+				p.destroy()
+				started.destroy()
+				done.destroy()
+				unsafe {
+					free(started)
+					free(done)
+				}
+				assert false
+				return
+			}
+			started: started
+			done:    done
+		}
+		t := spawn for_each_cancel_runner(arg)
+		started.wait()
+		for _ in 0 .. 5000 {
+			p.state.mtx.lock()
+			has_batch := p.state.active_batches_head != unsafe { nil }
+			p.state.mtx.unlock()
+			if has_batch {
+				break
+			}
+		}
+		p.stop(.cancel_now) or {
+			errors.destroy_error(err)
+			assert false
+		}
+		done.wait()
+		t.wait()
+		completed := stdatomic.load_u64(&arg.completed)
+		if arg.err_code == 0 {
+			assert completed == 64
+		}
+		arg.pool.destroy()
+		p.destroy()
+		started.destroy()
+		done.destroy()
+		unsafe {
+			free(arg)
+			free(started)
+			free(done)
+		}
+	}
+}

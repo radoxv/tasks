@@ -285,6 +285,10 @@ fn retry_run_impl[T](mut ctx bctx.Context, policy RetryPolicy, has_budget bool, 
 				return err
 			}
 			errors.destroy_error(err)
+			delay_ns, next_rng := compute_backoff_ns(policy, attempt, rng_state)!
+			if delay_ns > max_u64 - total_delay {
+				return errors.new_literal(err_overflow, .invalid_input, 'retry total delay overflow')
+			}
 			if has_budget {
 				acquired := budget.try_acquire(1) or {
 					code := errors.code_of(err)
@@ -298,12 +302,8 @@ fn retry_run_impl[T](mut ctx bctx.Context, policy RetryPolicy, has_budget bool, 
 					return errors.new_literal(err_retry_budget_exhausted, .limit_exceeded, 'retry budget exhausted')
 				}
 			}
-			delay_ns, next_rng := compute_backoff_ns(policy, attempt, rng_state)!
 			rng_state = next_rng
 			wait_for_backoff(mut ctx, policy, delay_ns)!
-			if delay_ns > max_u64 - total_delay {
-				return errors.new_literal(err_overflow, .invalid_input, 'retry total delay overflow')
-			}
 			total_delay += delay_ns
 			if stats != unsafe { nil } {
 				stats.total_delay_ns = total_delay
@@ -1208,7 +1208,7 @@ fn (mut st BulkheadInternal) pop_waiter_locked() &BulkheadWaiter {
 	return w
 }
 
-fn (mut st BulkheadInternal) remove_waiter_locked(target &BulkheadWaiter) {
+fn (mut st BulkheadInternal) remove_waiter_locked(mut target BulkheadWaiter) {
 	if !target.in_queue || st.waiters_len == 0 {
 		return
 	}
@@ -1219,7 +1219,7 @@ fn (mut st BulkheadInternal) remove_waiter_locked(target &BulkheadWaiter) {
 			unsafe { err.free() }
 			continue
 		}
-		if voidptr(w) == voidptr(target) {
+		if voidptr(w) == voidptr(&target) {
 			found_pos = i
 			break
 		}
@@ -1239,10 +1239,7 @@ fn (mut st BulkheadInternal) remove_waiter_locked(target &BulkheadWaiter) {
 	last_idx := (st.waiters_head + st.waiters_len - 1) % st.cfg.max_waiters
 	st.waiters.set(last_idx, unsafe { nil }) or { unsafe { err.free() } }
 	st.waiters_len--
-	unsafe {
-		mut t := &BulkheadWaiter(target)
-		t.in_queue = false
-	}
+	target.in_queue = false
 }
 
 fn (mut st BulkheadInternal) forward_grant_locked() {
@@ -1260,10 +1257,15 @@ fn (mut st BulkheadInternal) forward_grant_locked() {
 	}
 }
 
-fn bulkhead_cancel_cb(_ int, user_data voidptr) {
+fn select_bulkhead_cancel_cause(ctx_cause int, cb_cause int) int {
+	return if ctx_cause != 0 { ctx_cause } else { cb_cause }
+}
+
+fn bulkhead_cancel_cb(cause int, user_data voidptr) {
 	if user_data != unsafe { nil } {
 		mut w := unsafe { &BulkheadWaiter(user_data) }
-		stdatomic.store_u64(&w.canceled, 1)
+		stored_cause := if cause != 0 { cause } else { bctx.err_canceled }
+		stdatomic.store_u64(&w.canceled, u64(stored_cause))
 		if w.sem != unsafe { nil } {
 			w.sem.post()
 		}
@@ -1329,7 +1331,7 @@ pub fn (mut b Bulkhead) acquire(mut ctx bctx.Context) !BulkheadPermit {
 		if w.granted {
 			st.forward_grant_locked()
 		} else {
-			st.remove_waiter_locked(w)
+			st.remove_waiter_locked(mut w)
 		}
 		st.mtx.unlock()
 		free_waiter(w)
@@ -1337,17 +1339,21 @@ pub fn (mut b Bulkhead) acquire(mut ctx bctx.Context) !BulkheadPermit {
 	}
 
 	for {
-		cause := ctx.cause_code()
-		is_canceled := stdatomic.load_u64(&w.canceled) != 0 || cause != 0
 		rem := ctx.remaining()
+		cause := ctx.cause_code()
+		cb_cause := int(stdatomic.load_u64(&w.canceled))
+		eff_cause := select_bulkhead_cancel_cause(cause, cb_cause)
 		st.mtx.lock()
+		cb_locked := int(stdatomic.load_u64(&w.canceled))
+		final_cause := select_bulkhead_cancel_cause(eff_cause, cb_locked)
+		is_canceled := final_cause != 0
 		if w.granted {
 			if is_canceled {
 				st.forward_grant_locked()
 				st.mtx.unlock()
 				reg.close()
 				free_waiter(w)
-				return map_ctx_cause(if cause != 0 { cause } else { bctx.err_canceled })
+				return map_ctx_cause(final_cause)
 			}
 			st.total_acquired++
 			st.ref_count++
@@ -1366,11 +1372,11 @@ pub fn (mut b Bulkhead) acquire(mut ctx bctx.Context) !BulkheadPermit {
 			return errors.new_literal(err_closed, .closed, 'bulkhead is closed')
 		}
 		if is_canceled {
-			st.remove_waiter_locked(w)
+			st.remove_waiter_locked(mut w)
 			st.mtx.unlock()
 			reg.close()
 			free_waiter(w)
-			return map_ctx_cause(if cause != 0 { cause } else { bctx.err_canceled })
+			return map_ctx_cause(final_cause)
 		}
 		st.mtx.unlock()
 

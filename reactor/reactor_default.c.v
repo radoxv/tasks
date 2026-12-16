@@ -84,12 +84,13 @@ fn platform_wake_force(mut pb PlatformBackend) int {
 	return 0
 }
 
+// Must be called while holding st.wake_mtx.
 fn platform_drain_wake(mut pb PlatformBackend) {
-	if stdatomic.compare_and_swap_u64(&pb.wake_pending, 1, 0) {
-		if pb.wake_sem != unsafe { nil } {
-			pb.wake_sem.timed_wait(0)
+	if pb.wake_sem != unsafe { nil } {
+		for pb.wake_sem.try_wait() {
 		}
 	}
+	stdatomic.store_u64(&pb.wake_pending, 0)
 }
 
 struct RawPollEvent {
@@ -103,28 +104,31 @@ struct RawPollEvent {
 
 fn platform_epoll_wait(mut pb PlatformBackend, timeout_ms int, max_events int) int {
 	_ = max_events
-	if stdatomic.compare_and_swap_u64(&pb.wake_pending, 1, 0) {
-		if pb.wake_sem != unsafe { nil } {
-			pb.wake_sem.timed_wait(0)
-		}
+	if stdatomic.load_u64(&pb.wake_pending) == 1 {
 		return 1
 	}
-	if timeout_ms > 0 && pb.wake_sem != unsafe { nil } {
-		start_ns := time.sys_mono_now()
-		total_ns := i64(timeout_ms) * 1_000_000
-		for {
-			elapsed_ns := time.sys_mono_now() - start_ns
-			if elapsed_ns >= total_ns {
-				break
-			}
-			rem_ns := total_ns - elapsed_ns
-			pb.wake_sem.timed_wait(time.Duration(rem_ns))
-			if stdatomic.compare_and_swap_u64(&pb.wake_pending, 1, 0) {
-				return 1
-			}
+	if pb.wake_sem == unsafe { nil } {
+		return 0
+	}
+	if timeout_ms <= 0 {
+		return if pb.wake_sem.try_wait() { 1 } else { 0 }
+	}
+	start_ns := time.sys_mono_now()
+	total_ns := i64(timeout_ms) * 1_000_000
+	for {
+		if stdatomic.load_u64(&pb.wake_pending) == 1 {
+			return 1
+		}
+		elapsed_ns := time.sys_mono_now() - start_ns
+		if elapsed_ns >= total_ns {
+			break
+		}
+		rem_ns := total_ns - elapsed_ns
+		if pb.wake_sem.timed_wait(time.Duration(rem_ns)) {
+			return 1
 		}
 	}
-	return 0
+	return if stdatomic.load_u64(&pb.wake_pending) == 1 { 1 } else { 0 }
 }
 
 fn platform_event_at(pb &PlatformBackend, idx int) RawPollEvent {

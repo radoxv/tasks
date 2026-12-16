@@ -476,6 +476,18 @@ fn actor_thread_entry[S, M](st_in &ActorState[S, M], inc_in &Incarnation[M]) {
 			break
 		}
 
+		if stdatomic.load_u64(&inc.alive) == 0 {
+			st.mtx.lock()
+			is_imm := st.stop_mode == .immediate
+			if is_imm {
+				st.discarded++
+			}
+			st.mtx.unlock()
+			if is_imm {
+				break
+			}
+		}
+
 		mut had_err := false
 		if _ := st.handler(mut st.root_ctx, mut st.state, msg) {
 		} else {
@@ -716,8 +728,8 @@ pub fn (mut a Actor[S, M]) stop(mode StopMode) ! {
 	st.mtx.unlock()
 
 	if inc != unsafe { nil } {
-		inc.mailbox.close()
 		stdatomic.store_u64(&inc.alive, 0)
+		inc.mailbox.close()
 	}
 	if mode == .immediate {
 		st.root_cancel.cancel()
@@ -788,8 +800,8 @@ pub fn (mut a Actor[S, M]) destroy() {
 
 	if is_running {
 		if inc != unsafe { nil } {
-			inc.mailbox.close()
 			stdatomic.store_u64(&inc.alive, 0)
+			inc.mailbox.close()
 		}
 		st.root_cancel.cancel()
 	}

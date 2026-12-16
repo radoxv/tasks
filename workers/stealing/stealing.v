@@ -215,6 +215,9 @@ pub fn (mut d WorkDeque[T]) try_push_bottom(value T) !bool {
 	}
 	mut st := d.state
 	b := stdatomic.load_u64(&st.bottom)
+	if b == max_u64 {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'work deque index exhausted')
+	}
 	t := stdatomic.load_u64(&st.top)
 	if b >= t && b - t >= u64(st.cap) {
 		return false
@@ -664,10 +667,12 @@ fn stop_scheduler_state(mut st SchedulerState, mode workers.ShutdownMode) {
 	if mode == .cancel_now {
 		stdatomic.store_u64(&st.cancel_now, 1)
 	}
-	stdatomic.store_u64(&st.closed_flag, 1)
 	if !already_closed {
 		st.global_q.close()
 	}
+	// Publish closed_flag strictly AFTER global_q.close() so no concurrent submit/fork
+	// can enqueue into global_q after workers observe closed_flag == 1 and exit.
+	stdatomic.store_u64(&st.closed_flag, 1)
 	n_threads := st.threads.len
 	st.mtx.unlock()
 
@@ -899,6 +904,25 @@ fn worker_in_group_stack(st &SchedulerState, w_idx int, group_id u64) bool {
 	return false
 }
 
+fn ensure_worker_group_stack_cap(mut st SchedulerState, w_idx int, needed_len int) {
+	cur_len := st.worker_group_stacks[w_idx].len
+	if needed_len <= cur_len {
+		return
+	}
+	mut new_len := if cur_len > 0 { cur_len * 2 } else { max_worker_group_depth }
+	if new_len < needed_len {
+		new_len = needed_len
+	}
+	mut next := []u64{len: new_len, cap: new_len}
+	depth := st.worker_group_depths[w_idx]
+	for i := 0; i < depth; i++ {
+		next[i] = st.worker_group_stacks[w_idx][i]
+	}
+	old := st.worker_group_stacks[w_idx]
+	st.worker_group_stacks[w_idx] = next
+	unsafe { old.free() }
+}
+
 fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 	if stdatomic.load_u64(&st.cancel_now) == 1 {
 		stdatomic.add_u64(&st.discarded, 1)
@@ -906,9 +930,20 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 		return
 	}
 	prev_depth := st.worker_group_depths[w_idx]
+	mut needed_extra := 0
 	if t.group != unsafe { nil } {
 		jg_anc := unsafe { &JoinGroupState(t.group) }
-		for ai := 0; ai < jg_anc.ancestor_len && st.worker_group_depths[w_idx] < max_worker_group_depth; ai++ {
+		needed_extra += jg_anc.ancestor_len
+	}
+	if t.group_id != 0 {
+		needed_extra++
+	}
+	if needed_extra > 0 {
+		ensure_worker_group_stack_cap(mut st, w_idx, prev_depth + needed_extra)
+	}
+	if t.group != unsafe { nil } {
+		jg_anc := unsafe { &JoinGroupState(t.group) }
+		for ai := 0; ai < jg_anc.ancestor_len; ai++ {
 			aid := jg_anc.ancestor_ids[ai]
 			if !worker_in_group_stack(st, w_idx, aid) {
 				d := st.worker_group_depths[w_idx]
@@ -917,7 +952,7 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 			}
 		}
 	}
-	if t.group_id != 0 && st.worker_group_depths[w_idx] < max_worker_group_depth {
+	if t.group_id != 0 && !worker_in_group_stack(st, w_idx, t.group_id) {
 		d := st.worker_group_depths[w_idx]
 		st.worker_group_stacks[w_idx][d] = t.group_id
 		st.worker_group_depths[w_idx] = d + 1

@@ -4,6 +4,7 @@ import base.clock
 import base.context as bctx
 import base.errors
 import sync
+import sync.stdatomic
 import time
 
 fn test_mailbox_bounded_fifo_and_full_non_error() {
@@ -497,25 +498,39 @@ fn actor_err_handler(_ &bctx.Context, mut state IntState, msg int) ! {
 
 fn test_actor_handler_error_policies_and_immediate_stop() {
 	// .stop_actor transitions to .failed and closes incarnation
-	mut a := new_actor[IntState, int](ActorConfig{
-		mailbox_capacity: 4
-		max_callbacks:    4
-		max_children:     4
-		on_handler_error: .stop_actor
-	}, IntState{ val: 0 }, actor_err_handler) or {
-		unsafe { err.free() }
-		assert false
-		return
+	mut a := unsafe { &Actor[IntState, int](voidptr(vcalloc(int(sizeof(Actor[IntState, int]))))) }
+	assert !isnil(a)
+	unsafe {
+		*a = new_actor[IntState, int](ActorConfig{
+			mailbox_capacity: 4
+			max_callbacks:    4
+			max_children:     4
+			on_handler_error: .stop_actor
+		}, IntState{ val: 0 }, actor_err_handler) or {
+			err.free()
+			free(voidptr(a))
+			assert false
+			return
+		}
 	}
 	a.start() or {
 		unsafe { err.free() }
+		a.destroy()
+		unsafe { free(voidptr(a)) }
 		assert false
 		return
 	}
-	mut r := a.actor_ref() or {
-		unsafe { err.free() }
-		assert false
-		return
+	mut r := unsafe { &ActorRef[int](voidptr(vcalloc(int(sizeof(ActorRef[int]))))) }
+	assert !isnil(r)
+	unsafe {
+		*r = a.actor_ref() or {
+			err.free()
+			free(voidptr(r))
+			a.destroy()
+			free(voidptr(a))
+			assert false
+			return
+		}
 	}
 	assert r.try_send(5) or { false }
 	assert r.try_send(-1) or { false }
@@ -537,11 +552,23 @@ fn test_actor_handler_error_policies_and_immediate_stop() {
 	// Restart from .failed and test .immediate stop discarding queued messages
 	a.restart(IntState{ val: 0 }) or {
 		unsafe { err.free() }
+		r.destroy()
+		a.destroy()
+		unsafe {
+			free(voidptr(r))
+			free(voidptr(a))
+		}
 		assert false
 		return
 	}
 	a.stop(.immediate) or {
 		unsafe { err.free() }
+		r.destroy()
+		a.destroy()
+		unsafe {
+			free(voidptr(r))
+			free(voidptr(a))
+		}
 		assert false
 		return
 	}
@@ -549,6 +576,7 @@ fn test_actor_handler_error_policies_and_immediate_stop() {
 	r.destroy()
 	a.destroy()
 	unsafe {
+		free(voidptr(r))
 		free(voidptr(a))
 	}
 }
@@ -823,10 +851,25 @@ struct ImmediateMsg {
 	ctx &ImmediateStopCtx = unsafe { nil }
 }
 
-fn immediate_gate_handler(_ &bctx.Context, mut state IntState, msg ImmediateMsg) ! {
+fn immediate_cancel_release_cb(_ int, user_data voidptr) {
+	if user_data != unsafe { nil } {
+		mut sem := unsafe { &sync.Semaphore(user_data) }
+		sem.post()
+	}
+}
+
+fn immediate_gate_handler(mut ctx bctx.Context, mut state IntState, msg ImmediateMsg) ! {
 	if msg.ctx != unsafe { nil } {
+		mut reg := ctx.on_cancel(immediate_cancel_release_cb, voidptr(msg.ctx.release)) or {
+			errors.destroy_error(err)
+			msg.ctx.started.post()
+			msg.ctx.release.wait()
+			state.val += msg.val
+			return
+		}
 		msg.ctx.started.post()
 		msg.ctx.release.wait()
+		reg.close()
 	}
 	state.val += msg.val
 }
@@ -899,16 +942,10 @@ fn test_actor_immediate_stop_with_blocked_handler_counts_discarded() {
 	assert r.try_send(ImmediateMsg{ val: 3 }) or { false }
 	assert r.try_send(ImmediateMsg{ val: 4 }) or { false }
 	sent := u64(4)
-	t_rel := spawn fn (sem_in &sync.Semaphore) {
-		mut s := unsafe { &sync.Semaphore(sem_in) }
-		time.sleep(10 * time.millisecond)
-		s.post()
-	}(release)
 	a.stop(.immediate) or {
 		unsafe { err.free() }
 		assert false
 	}
-	t_rel.wait()
 	st := a.stats()
 	assert st.status == .stopped
 	assert st.discarded == 3
@@ -1093,10 +1130,12 @@ mut:
 	code int
 }
 
-fn blocked_sender_worker(ref_in ActorRef[ImmediateMsg], res &SendRes) {
+fn blocked_sender_worker(ref_in ActorRef[ImmediateMsg], started_in &sync.Semaphore, res &SendRes) {
 	mut r := ref_in
+	mut started := unsafe { &sync.Semaphore(started_in) }
 	mut bg := bctx.background()
 	mut out := unsafe { &SendRes(res) }
+	started.post()
 	r.send(mut bg, ImmediateMsg{ val: 99 }) or {
 		code := errors.code_of(err)
 		unsafe { err.free() }
@@ -1193,29 +1232,27 @@ fn test_actor_immediate_stop_unblocks_blocked_send_with_stale_ref() {
 	mut res := &SendRes{
 		code: -1
 	}
-	t := spawn blocked_sender_worker(*r_sender, res)
-	time.sleep(10 * time.millisecond)
-	t_rel := spawn fn (sem_in &sync.Semaphore) {
-		mut s := unsafe { &sync.Semaphore(sem_in) }
-		time.sleep(10 * time.millisecond)
-		s.post()
-	}(release)
+	mut sender_started := sync.new_semaphore()
+	t := spawn blocked_sender_worker(*r_sender, sender_started, res)
+	sender_started.wait()
+	time.sleep(2 * time.millisecond)
 	a.stop(.immediate) or {
 		unsafe { err.free() }
 		assert false
 	}
-	t_rel.wait()
 	t.wait()
 	assert res.code == err_stale_ref
 	r_sender.destroy()
 	r.destroy()
 	a.destroy()
+	sender_started.destroy()
 	started.destroy()
 	release.destroy()
 	unsafe {
 		free(voidptr(r_sender))
 		free(voidptr(r))
 		free(voidptr(a))
+		free(sender_started)
 		free(started)
 		free(release)
 		free(gate)
@@ -1850,4 +1887,260 @@ fn test_drr_dispatcher_large_cost_fast_forward_and_idle_reset() {
 	assert okm && dm.msg == 7 && dm.cost == max_u64
 	d_max.destroy()
 	unsafe { free(voidptr(d_max)) }
+}
+
+struct CloseOrderProbe {
+mut:
+	started          &sync.Semaphore        = unsafe { nil }
+	inc              &Incarnation[ProbeMsg] = unsafe { nil }
+	saw_closed       u64
+	saw_alive_closed u64
+}
+
+struct ProbeMsg {
+	val   int
+	probe &CloseOrderProbe = unsafe { nil }
+}
+
+fn close_order_probe_handler(mut ctx bctx.Context, mut state IntState, msg ProbeMsg) ! {
+	if msg.probe != unsafe { nil } {
+		msg.probe.started.post()
+		for !msg.probe.inc.mailbox.is_closed() && !ctx.is_done() {
+		}
+		if msg.probe.inc.mailbox.is_closed() {
+			stdatomic.store_u64(&msg.probe.saw_closed, 1)
+			if stdatomic.load_u64(&msg.probe.inc.alive) != 0 {
+				stdatomic.store_u64(&msg.probe.saw_alive_closed, 1)
+			}
+		}
+	}
+	state.val += msg.val
+}
+
+fn test_actor_immediate_stop_marks_dead_before_closing_mailbox() {
+	for _ in 0 .. 32 {
+		mut started := sync.new_semaphore()
+		mut a := unsafe { &Actor[IntState, ProbeMsg](voidptr(vcalloc(int(sizeof(Actor[IntState, ProbeMsg]))))) }
+		assert !isnil(a)
+		unsafe {
+			*a = new_actor[IntState, ProbeMsg](ActorConfig{
+				mailbox_capacity: 8
+				max_callbacks:    4
+				max_children:     4
+				on_handler_error: .continue_running
+			}, IntState{ val: 0 }, close_order_probe_handler) or {
+				errors.destroy_error(err)
+				started.destroy()
+				free(started)
+				free(voidptr(a))
+				assert false
+				return
+			}
+		}
+		a.start() or {
+			errors.destroy_error(err)
+			a.destroy()
+			started.destroy()
+			unsafe {
+				free(started)
+				free(voidptr(a))
+			}
+			assert false
+			return
+		}
+		mut r := unsafe { &ActorRef[ProbeMsg](voidptr(vcalloc(int(sizeof(ActorRef[ProbeMsg]))))) }
+		assert !isnil(r)
+		unsafe {
+			*r = a.actor_ref() or {
+				errors.destroy_error(err)
+				free(voidptr(r))
+				a.destroy()
+				started.destroy()
+				free(started)
+				free(voidptr(a))
+				assert false
+				return
+			}
+		}
+		mut probe := &CloseOrderProbe{
+			started: started
+			inc:     a.state.inc
+		}
+		assert r.try_send(ProbeMsg{ val: 1, probe: probe }) or { false }
+		started.wait()
+		assert r.try_send(ProbeMsg{ val: 2 }) or { false }
+		assert r.try_send(ProbeMsg{ val: 3 }) or { false }
+		assert r.try_send(ProbeMsg{ val: 4 }) or { false }
+		a.stop(.immediate) or {
+			errors.destroy_error(err)
+			assert false
+		}
+		st := a.stats()
+		assert stdatomic.load_u64(&probe.saw_closed) == 1
+		assert stdatomic.load_u64(&probe.saw_alive_closed) == 0
+		assert st.processed == 1
+		assert st.discarded == 3
+		r.destroy()
+		a.destroy()
+		started.destroy()
+		unsafe {
+			free(started)
+			free(probe)
+			free(voidptr(r))
+			free(voidptr(a))
+		}
+	}
+}
+
+struct DeadlockLockCtx {
+mut:
+	ext_mtx        &sync.Mutex     = unsafe { nil }
+	handler_in     &sync.Semaphore = unsafe { nil }
+	handler_go     &sync.Semaphore = unsafe { nil }
+	sender_holding &sync.Semaphore = unsafe { nil }
+	sender_code    u64
+}
+
+struct DeadlockMsg {
+	val int
+	ctx &DeadlockLockCtx = unsafe { nil }
+}
+
+fn deadlock_cancel_cb(_ int, ud voidptr) {
+	mut d := unsafe { &DeadlockLockCtx(ud) }
+	d.ext_mtx.lock()
+	d.ext_mtx.unlock()
+	d.handler_go.post()
+}
+
+fn deadlock_handler(mut ctx bctx.Context, mut state IntState, msg DeadlockMsg) ! {
+	if msg.ctx != unsafe { nil } {
+		mut reg := ctx.on_cancel(deadlock_cancel_cb, voidptr(msg.ctx)) or {
+			errors.destroy_error(err)
+			msg.ctx.handler_in.post()
+			msg.ctx.handler_go.wait()
+			return
+		}
+		msg.ctx.handler_in.post()
+		msg.ctx.handler_go.wait()
+		reg.close()
+	}
+	state.val += msg.val
+}
+
+struct MutexSenderArg {
+mut:
+	ref_h ActorRef[DeadlockMsg]
+	ctx   &DeadlockLockCtx = unsafe { nil }
+}
+
+fn mutex_holding_sender(arg_in &MutexSenderArg) {
+	mut arg := unsafe { &MutexSenderArg(arg_in) }
+	mut d := arg.ctx
+	mut bg := bctx.background()
+	d.ext_mtx.lock()
+	d.sender_holding.post()
+	arg.ref_h.send(mut bg, DeadlockMsg{ val: 99 }) or {
+		stdatomic.store_u64(&d.sender_code, u64(errors.code_of(err)))
+		errors.destroy_error(err)
+		d.ext_mtx.unlock()
+		return
+	}
+	d.ext_mtx.unlock()
+}
+
+fn test_actor_immediate_stop_no_deadlock_with_mutex_holding_sender() {
+	mut ext_mtx := sync.new_mutex()
+	mut handler_in := sync.new_semaphore()
+	mut handler_go := sync.new_semaphore()
+	mut sender_holding := sync.new_semaphore()
+	mut d := &DeadlockLockCtx{
+		ext_mtx:        ext_mtx
+		handler_in:     handler_in
+		handler_go:     handler_go
+		sender_holding: sender_holding
+	}
+	mut a := unsafe { &Actor[IntState, DeadlockMsg](voidptr(vcalloc(int(sizeof(Actor[IntState, DeadlockMsg]))))) }
+	assert !isnil(a)
+	unsafe {
+		*a = new_actor[IntState, DeadlockMsg](ActorConfig{
+			mailbox_capacity: 1
+			max_callbacks:    4
+			max_children:     4
+			on_handler_error: .continue_running
+		}, IntState{ val: 0 }, deadlock_handler) or {
+			errors.destroy_error(err)
+			free(voidptr(a))
+			ext_mtx.destroy()
+			handler_in.destroy()
+			handler_go.destroy()
+			sender_holding.destroy()
+			free(ext_mtx)
+			free(handler_in)
+			free(handler_go)
+			free(sender_holding)
+			free(d)
+			assert false
+			return
+		}
+	}
+	a.start() or {
+		errors.destroy_error(err)
+		a.destroy()
+		assert false
+		return
+	}
+	mut r := unsafe { &ActorRef[DeadlockMsg](voidptr(vcalloc(int(sizeof(ActorRef[DeadlockMsg]))))) }
+	assert !isnil(r)
+	unsafe {
+		*r = a.actor_ref() or {
+			errors.destroy_error(err)
+			free(voidptr(r))
+			a.destroy()
+			assert false
+			return
+		}
+	}
+	mut s_arg := &MutexSenderArg{
+		ref_h: r.clone_handle() or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		ctx:   d
+	}
+	assert r.try_send(DeadlockMsg{ val: 1, ctx: d }) or { false }
+	handler_in.wait()
+	// Fill cap-1 mailbox so mutex_holding_sender blocks in send() while holding ext_mtx.
+	assert r.try_send(DeadlockMsg{ val: 2 }) or { false }
+	t := spawn mutex_holding_sender(s_arg)
+	sender_holding.wait()
+	// Wait briefly so sender enters send() while holding ext_mtx.
+	time.sleep(5 * time.millisecond)
+	a.stop(.immediate) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	t.wait()
+	assert stdatomic.load_u64(&d.sender_code) == u64(err_stale_ref)
+	st := a.stats()
+	assert st.status == .stopped
+	assert st.discarded == 1
+	s_arg.ref_h.destroy()
+	r.destroy()
+	a.destroy()
+	ext_mtx.destroy()
+	handler_in.destroy()
+	handler_go.destroy()
+	sender_holding.destroy()
+	unsafe {
+		free(s_arg)
+		free(voidptr(r))
+		free(voidptr(a))
+		free(ext_mtx)
+		free(handler_in)
+		free(handler_go)
+		free(sender_holding)
+		free(d)
+	}
 }

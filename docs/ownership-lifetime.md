@@ -61,7 +61,7 @@ sanitizer verification.
      `[buf_ptr .. buf_ptr + buf_len)` and `user_data` is reached when
      `wait_into()` delivers the `.completion` `Event` carrying matching
      `completion_id`, when `cancel_completion()` returns `true`, or when
-     `Reactor.destroy()` returns.
+     last-handle `Reactor.destroy()` returns.
    - **`WheelScheduler` (`tasks.schedule`):** `cancel(id)` returning `.canceled`
      or `.already_fired` / `.already_canceled` means the callback will not run
      again; returning `.in_progress` means `tick()` is currently executing the
