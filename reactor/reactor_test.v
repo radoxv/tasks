@@ -4,6 +4,7 @@ import base.clock as bclock
 import base.context as bctx
 import base.errors
 import sync
+import sync.stdatomic
 import time
 
 $if linux {
@@ -561,8 +562,8 @@ fn test_reactor_linux_pipe_readiness_and_stale_filter() {
 		rfd := int(fds[0])
 		wfd := int(fds[1])
 		defer {
-			C.close(rfd)
-			C.close(wfd)
+			C.close(i32(rfd))
+			C.close(i32(wfd))
 		}
 		mut r := new_reactor(ReactorConfig{
 			max_registrations: 2
@@ -580,7 +581,7 @@ fn test_reactor_linux_pipe_readiness_and_stale_filter() {
 		assert reg.token() == 123
 
 		byte_val := u8(7)
-		assert C.write(wfd, &byte_val, 1) == 1
+		assert C.write(i32(wfd), &byte_val, uint(1)) == 1
 		mut ctx := bctx.background()
 		mut out := []Event{len: 4}
 		defer {
@@ -597,7 +598,7 @@ fn test_reactor_linux_pipe_readiness_and_stale_filter() {
 		assert !reg.is_valid()
 
 		// Write byte after deregister; short-deadline wait must time out with no stale readiness.
-		assert C.write(wfd, &byte_val, 1) == 1
+		assert C.write(i32(wfd), &byte_val, uint(1)) == 1
 		mut root := bctx.background()
 		mut sub, mut cancel := bctx.with_timeout_bounded(mut root, 10 * time.millisecond, 2, 2) or {
 			panic(err)
@@ -767,4 +768,115 @@ fn test_reactor_timer_bounds_and_plain_completion_error() {
 	r_clone.destroy()
 	nw := r.wait_into(mut root, mut out) or { panic(err) }
 	assert nw == 1 && out[0].kind == .wake
+}
+
+fn coalesced_comp_ok(_ voidptr, _ &u8, len int) !int {
+	return len
+}
+
+fn delayed_submit_worker(r_ptr &Reactor) {
+	time.sleep(5 * time.millisecond)
+	mut r := unsafe { &Reactor(r_ptr) }
+	_ = r.try_submit(CompletionOp{
+		token:   371
+		buf_len: 8
+		work:    coalesced_comp_ok
+	}) or {
+		errors.destroy_error(err)
+		return
+	}
+}
+
+fn delayed_timer_worker(r_ptr &Reactor) {
+	time.sleep(5 * time.millisecond)
+	mut r := unsafe { &Reactor(r_ptr) }
+	_ = r.after(u64(1 * time.millisecond), 372) or {
+		errors.destroy_error(err)
+		return
+	}
+}
+
+fn delayed_wake_worker(r_ptr &Reactor) {
+	time.sleep(5 * time.millisecond)
+	r_ptr.wake() or { errors.destroy_error(err) }
+}
+
+fn test_reactor_wakeup_coalescing_reduces_syscalls() {
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        4
+		max_completions:   4
+		poll_step:         20 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or { panic(err) }
+	defer {
+		r.destroy()
+	}
+
+	// 1,000 consecutive wake() calls before wait_into must coalesce to exactly 1 backend wake.
+	for _ in 0 .. 1000 {
+		r.wake() or { panic(err) }
+	}
+	assert stdatomic.load_u64(&r.state.backend.wake_syscalls) == 1
+
+	mut bg := bctx.background()
+	mut out := []Event{len: 4}
+	defer {
+		unsafe { out.free() }
+	}
+	n := r.wait_into(mut bg, mut out) or { panic(err) }
+	assert n == 1 && out[0].kind == .wake
+
+	// Re-arm on next blocking wait_into + cross-thread wake must deliver without lost wakeup.
+	mut r_box := &Reactor{}
+	r2 := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        4
+		max_completions:   4
+		poll_step:         500 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or {
+		unsafe { free(r_box) }
+		panic(err)
+	}
+	unsafe {
+		*r_box = r2
+	}
+	defer {
+		r_box.destroy()
+		unsafe { free(r_box) }
+	}
+
+	// Pre-populate and drain once, then test all 3 wake paths (completion, earlier timer, user wake)
+	// well under the 500ms poll_step (proving zero lost wakeups after re-arm).
+	r_box.wake() or { panic(err) }
+	assert (r_box.wait_into(mut bg, mut out) or { 0 }) == 1
+
+	// Path 1: completion wakeup
+	t1 := spawn delayed_submit_worker(r_box)
+	t_start1 := time.sys_mono_now()
+	n1 := r_box.wait_into(mut bg, mut out) or { panic(err) }
+	dt1 := time.sys_mono_now() - t_start1
+	t1.wait()
+	assert n1 == 1 && out[0].kind == .completion && out[0].token == 371
+	assert dt1 < i64(300 * time.millisecond)
+
+	// Path 2: earlier timer wakeup while a distant timer (5s) is already scheduled
+	_ = r_box.after(u64(5 * time.second), 999) or { panic(err) }
+	t2 := spawn delayed_timer_worker(r_box)
+	t_start2 := time.sys_mono_now()
+	n2 := r_box.wait_into(mut bg, mut out) or { panic(err) }
+	dt2 := time.sys_mono_now() - t_start2
+	t2.wait()
+	assert n2 == 1 && out[0].kind == .timer && out[0].token == 372
+	assert dt2 < i64(300 * time.millisecond)
+
+	// Path 3: user wake after re-arm
+	t3 := spawn delayed_wake_worker(r_box)
+	t_start3 := time.sys_mono_now()
+	n3 := r_box.wait_into(mut bg, mut out) or { panic(err) }
+	dt3 := time.sys_mono_now() - t_start3
+	t3.wait()
+	assert n3 == 1 && out[0].kind == .wake
+	assert dt3 < i64(300 * time.millisecond)
 }

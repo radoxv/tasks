@@ -113,6 +113,47 @@ then.error_code = "30110"
 then.category = "invalid_input"
 then.items = [77, 88]
 
+[cases.pool-guided-map-into-order-preserving]
+at = ["unit"]
+writes = []
+when.operation = "pool_guided_map_into"
+when.int_limit = 2
+when.int_arg = 2
+when.samples = [3, 1, 4, 1, 5, 9, 2, 6]
+then.ok = true
+then.error_code = ""
+then.items = [6, 2, 8, 2, 10, 18, 4, 12]
+
+[cases.pool-guided-unset-policy-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pool_guided_unset_policy"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30101"
+then.category = "invalid_input"
+
+[cases.pool-guided-fail-fast-propagates-error]
+at = ["unit"]
+writes = []
+when.operation = "pool_guided_fail_fast"
+when.int_limit = 2
+when.int_input = 91077
+then.ok = false
+then.error_code = "91077"
+then.category = "unavailable"
+
+[cases.pool-guided-collect-all-runs-remaining-chunks]
+at = ["unit"]
+writes = []
+when.operation = "pool_guided_collect_all"
+when.int_limit = 2
+when.int_input = 12
+then.ok = false
+then.error_code = "30111"
+then.category = "internal"
+then.bool_output = true
+
 [approval]
 behavior_ref = "dr2b:fef97b321207"
 assurance_ref = "dr2a:d91360612112"

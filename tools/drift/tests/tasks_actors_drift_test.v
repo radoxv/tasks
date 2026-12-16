@@ -330,6 +330,197 @@ fn run_actors_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_out = i64(reset_counter.count)
 			text_out = '${dec}'
 		}
+		'drr_zero_uninitialized' {
+			mut d := actors.DrrDispatcher[int]{}
+			if _, _ := d.try_dispatch() {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'drr_invalid_queue_cfg' {
+			max_cost := u64(ctx.when_int(case_id, 'int_input')!)
+			max_def := u64(ctx.when_int(case_id, 'int_arg')!)
+			mut d := actors.new_drr_dispatcher[int](actors.DrrConfig{ max_queues: 2 })!
+			defer {
+				d.destroy()
+			}
+			if _ := d.add_queue(actors.DrrQueueConfig{
+				class_id:    1
+				capacity:    4
+				quantum:     10
+				max_cost:    max_cost
+				max_deficit: max_def
+			})
+			{
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'drr_fairness_1to100' {
+			quantum := u64(ctx.when_int(case_id, 'int_limit')!)
+			budget := u64(ctx.when_int(case_id, 'int_input')!)
+			mut d := actors.new_drr_dispatcher[int](actors.DrrConfig{ max_queues: 2 })!
+			defer {
+				d.destroy()
+			}
+			qh := d.add_queue(actors.DrrQueueConfig{
+				class_id:    1
+				capacity:    64
+				quantum:     quantum
+				max_cost:    100
+				max_deficit: 1000
+			})!
+			qi := d.add_queue(actors.DrrQueueConfig{
+				class_id:    2
+				capacity:    1024
+				quantum:     quantum
+				max_cost:    100
+				max_deficit: 1000
+			})!
+			for i := 0; i < 32; i++ {
+				_ = d.try_enqueue(qh, i, 100)!
+			}
+			for i := 0; i < 1000; i++ {
+				_ = d.try_enqueue(qi, i, 1)!
+			}
+			mut sh := u64(0)
+			mut si := u64(0)
+			for sh + si < budget {
+				deliv, got := d.try_dispatch()!
+				if !got {
+					break
+				}
+				if deliv.class_id == 1 {
+					sh += deliv.cost
+				} else {
+					si += deliv.cost
+				}
+			}
+			qsh := d.queue_stats(qh)!
+			qsi := d.queue_stats(qi)!
+			int_out = i64(sh)
+			int_sec = i64(si)
+			bool_out = (qsh.served_cost + qsh.deficit == qsh.rounds * qsh.quantum)
+				&& (qsi.served_cost + qsi.deficit == qsi.rounds * qsi.quantum)
+		}
+		'drr_stale_handle' {
+			mut d := actors.new_drr_dispatcher[int](actors.DrrConfig{ max_queues: 2 })!
+			defer {
+				d.destroy()
+			}
+			mut h := d.add_queue(actors.DrrQueueConfig{
+				class_id:    1
+				capacity:    4
+				quantum:     10
+				max_cost:    10
+				max_deficit: 100
+			})!
+			old_h := h
+			d.remove_queue(mut h)!
+			if _ := d.try_enqueue(old_h, 7, 5) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'drr_cost_above_max' {
+			max_c := u64(ctx.when_int(case_id, 'int_limit')!)
+			req_c := u64(ctx.when_int(case_id, 'int_input')!)
+			mut d := actors.new_drr_dispatcher[int](actors.DrrConfig{ max_queues: 2 })!
+			defer {
+				d.destroy()
+			}
+			h := d.add_queue(actors.DrrQueueConfig{
+				class_id:    1
+				capacity:    4
+				quantum:     10
+				max_cost:    max_c
+				max_deficit: 100
+			})!
+			if _ := d.try_enqueue(h, 1, req_c) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'drr_close_drain' {
+			samples := decode_actor_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { samples.free() }
+			}
+			mut d := actors.new_drr_dispatcher[int](actors.DrrConfig{ max_queues: 2 })!
+			defer {
+				d.destroy()
+			}
+			h := d.add_queue(actors.DrrQueueConfig{
+				class_id:    1
+				capacity:    4
+				quantum:     10
+				max_cost:    10
+				max_deficit: 100
+			})!
+			for s in samples {
+				_ = d.try_enqueue(h, s, 5)!
+			}
+			d.close()
+			if _ := d.try_enqueue(h, 99, 5) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			items_out = []json2.Any{cap: samples.len}
+			for {
+				deliv, got := d.try_dispatch()!
+				if !got {
+					break
+				}
+				items_out << json2.Any(i64(deliv.msg))
+			}
+		}
+		'drr_remove_active_head' {
+			mut d := actors.new_drr_dispatcher[int](actors.DrrConfig{ max_queues: 2 })!
+			defer {
+				d.destroy()
+			}
+			mut h1 := d.add_queue(actors.DrrQueueConfig{
+				class_id:    101
+				capacity:    4
+				quantum:     20
+				max_cost:    20
+				max_deficit: 100
+			})!
+			h2 := d.add_queue(actors.DrrQueueConfig{
+				class_id:    202
+				capacity:    4
+				quantum:     20
+				max_cost:    20
+				max_deficit: 100
+			})!
+			_ = d.try_enqueue(h1, 1, 5)!
+			_ = d.try_enqueue(h1, 2, 5)!
+			_ = d.try_enqueue(h2, 3, 5)!
+			// Dispatch 1 from h1 so h1 is active head mid-turn (turn_credited == true, 1 left)
+			_, _ = d.try_dispatch()!
+			// Remove h1 mid-turn: must reset turn_credited, count 1 dropped, and advance to h2
+			d.remove_queue(mut h1)!
+			deliv, got := d.try_dispatch()!
+			st := d.stats()
+			int_out = i64(deliv.class_id)
+			int_sec = i64(st.dropped)
+			bool_out = got && deliv.msg == 3 && st.enqueued == st.dispatched + st.dropped
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -378,6 +569,13 @@ fn test_tasks_actors_contract() ! {
 		'supervisor-after-escalation-returns-err-escalated',
 		'supervisor-window-expiry-replenishes-budget',
 		'supervisor-one-for-all-resets-all-children',
+		'drr-zero-value-uninitialized-rejected',
+		'drr-invalid-deficit-below-max-cost-rejected',
+		'drr-heterogeneous-cost-fairness-and-conservation',
+		'drr-removed-queue-stale-handle-rejected',
+		'drr-cost-above-max-cost-rejected',
+		'drr-close-rejects-enqueue-and-drains',
+		'drr-remove-active-head-mid-turn-advances-cleanly',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'tasks-actors'

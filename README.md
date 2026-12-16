@@ -125,11 +125,11 @@ wheels, and cron schedules (verified leak-free with `make lsan`).
 | Module | Import | Summary |
 | :--- | :--- | :--- |
 | [Tasks](docs/modules/tasks.md) | `import tasks` | Structured `Scope`, `Task[T]`, bounded `TaskGroup`, `ErrorPolicy` (`.fail_fast` / `.collect_all`) |
-| [Workers](docs/modules/workers.md) | `import tasks.workers` | Bounded `Pool` with backpressure, nested-pool deadlock checks, `Partition`, `for_each`, `map_into` |
-| [Workers Stealing](docs/modules/workers-stealing.md) | `import tasks.workers.stealing` | Lock-free Chase-Lev `WorkDeque[T]`, `WorkerLocal`, work-stealing `Scheduler`, `JoinGroup` |
+| [Workers](docs/modules/workers.md) | `import tasks.workers` | Bounded `Pool` with backpressure, nested-pool deadlock checks, `Partition`, `for_each`, `map_into`, guided self-scheduling (`for_each_guided`, `map_into_guided`) |
+| [Workers Stealing](docs/modules/workers-stealing.md) | `import tasks.workers.stealing` | Lock-free Chase-Lev `WorkDeque[T]` (`steal_batch_into`), `WorkerLocal`, small-batch work-stealing `Scheduler`, `JoinGroup` |
 | [ByteIO](docs/modules/byteio.md) | `import tasks.byteio` | Cancelable `read_exact_ctx`/`write_all_ctx`/`copy_bounded_ctx`, `LineReader`, `ByteWriter`, `BytePipe`, `ReaderRef`/`WriterRef` |
-| [Reactor](docs/modules/reactor.md) | `import tasks.reactor` | Generational `Registration`, Linux `epoll`+`eventfd` / portable wakeup reactor, monotonic timers, `CompletionOp` |
-| [Actors](docs/modules/actors.md) | `import tasks.actors` | Bounded `Mailbox[M]`, generational `ActorRef[M]`, single-writer `Actor[S, M]`, restart-budget `Supervisor` |
+| [Reactor](docs/modules/reactor.md) | `import tasks.reactor` | Generational `Registration`, coalesced-wakeup Linux `epoll`+`eventfd` / portable reactor, monotonic timers, `CompletionOp` |
+| [Actors](docs/modules/actors.md) | `import tasks.actors` | Bounded `Mailbox[M]`, generational `ActorRef[M]`, single-writer `Actor[S, M]`, restart-budget `Supervisor`, Deficit Round Robin `DrrDispatcher[M]` |
 | [Schedule](docs/modules/schedule.md) | `import tasks.schedule` | Hashed timing-wheel `WheelScheduler`, `JobId` cancellation, `OverrunPolicy`, timezone/DST cron `Schedule` |
 | [Resilience](docs/modules/resilience.md) | `import tasks.resilience` | Seeded `RetryPolicy` with retry budget, atomic `Breaker`, token-bucket `Limiter`, `Bulkhead` |
 
@@ -145,7 +145,7 @@ Streaming pipelines and event-time windows live in `radoxv/flow`.
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 84
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 100
 cases). Install `base`, `memory`, and `collections` in
 `~/.vmodules` or as sibling checkouts.
 

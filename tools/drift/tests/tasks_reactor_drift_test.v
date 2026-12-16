@@ -37,6 +37,34 @@ fn wake_worker(r_ptr &reactor.Reactor) {
 	r_ptr.wake() or { errors.destroy_error(err) }
 }
 
+struct DriftRearmArg {
+	token u64
+mut:
+	r &reactor.Reactor = unsafe { nil }
+}
+
+fn drift_rearm_comp_worker(arg_in &DriftRearmArg) {
+	mut arg := unsafe { &DriftRearmArg(arg_in) }
+	time.sleep(3 * time.millisecond)
+	_ = arg.r.try_submit(reactor.CompletionOp{
+		token:   arg.token
+		buf_len: 4
+		work:    drift_comp_ok
+	}) or {
+		errors.destroy_error(err)
+		return
+	}
+}
+
+fn drift_rearm_timer_worker(arg_in &DriftRearmArg) {
+	mut arg := unsafe { &DriftRearmArg(arg_in) }
+	time.sleep(3 * time.millisecond)
+	_ = arg.r.after(u64(1 * time.millisecond), arg.token) or {
+		errors.destroy_error(err)
+		return
+	}
+}
+
 fn run_reactor_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	mut ok := true
@@ -359,6 +387,100 @@ fn run_reactor_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'reactor_wake_coalesced' {
+			burst := int(ctx.when_int(case_id, 'int_input')!)
+			mut r_box := &reactor.Reactor{}
+			r_tmp := reactor.new_reactor(reactor.ReactorConfig{
+				max_registrations: 2
+				max_timers:        2
+				max_completions:   2
+				poll_step:         200 * time.millisecond
+				clock:             bctx.system_monotonic_source()
+			}) or {
+				unsafe { free(r_box) }
+				return err
+			}
+			unsafe {
+				*r_box = r_tmp
+			}
+			defer {
+				r_box.destroy()
+				unsafe { free(r_box) }
+			}
+			for _ in 0 .. burst {
+				r_box.wake()!
+			}
+			mut bg := bctx.background()
+			mut evs := []reactor.Event{len: 4}
+			defer {
+				unsafe { evs.free() }
+			}
+			n1 := r_box.wait_into(mut bg, mut evs)!
+			int_out = i64(n1)
+			// After re-arm, a fresh cross-thread wake must still deliver promptly.
+			th := spawn wake_worker(r_box)
+			n2 := r_box.wait_into(mut bg, mut evs)!
+			th.wait()
+			bool_out = n1 == 1 && evs[0].kind == .wake && n2 == 1
+		}
+		'reactor_rearm_completion_timer' {
+			comp_tok := u64(ctx.when_int(case_id, 'int_input')!)
+			timer_tok := u64(ctx.when_int(case_id, 'int_arg')!)
+			mut r_box := &reactor.Reactor{}
+			r_tmp := reactor.new_reactor(reactor.ReactorConfig{
+				max_registrations: 2
+				max_timers:        4
+				max_completions:   4
+				poll_step:         400 * time.millisecond
+				clock:             bctx.system_monotonic_source()
+			}) or {
+				unsafe { free(r_box) }
+				return err
+			}
+			unsafe {
+				*r_box = r_tmp
+			}
+			defer {
+				r_box.destroy()
+				unsafe { free(r_box) }
+			}
+			mut bg := bctx.background()
+			mut evs := []reactor.Event{len: 4}
+			defer {
+				unsafe { evs.free() }
+			}
+			// Prime and drain wake before testing re-armed paths.
+			r_box.wake()!
+			_ = r_box.wait_into(mut bg, mut evs)!
+
+			mut c_arg := DriftRearmArg{
+				token: comp_tok
+				r:     r_box
+			}
+			t1 := spawn drift_rearm_comp_worker(&c_arg)
+			n1 := r_box.wait_into(mut bg, mut evs)!
+			t1.wait()
+			mut got_comp := false
+			if n1 == 1 && evs[0].kind == .completion {
+				int_out = i64(evs[0].token)
+				got_comp = true
+			}
+
+			_ = r_box.after(u64(5 * time.second), 9999)!
+			mut tm_arg := DriftRearmArg{
+				token: timer_tok
+				r:     r_box
+			}
+			t2 := spawn drift_rearm_timer_worker(&tm_arg)
+			n2 := r_box.wait_into(mut bg, mut evs)!
+			t2.wait()
+			mut got_timer := false
+			if n2 == 1 && evs[0].kind == .timer {
+				int_sec = i64(evs[0].token)
+				got_timer = true
+			}
+			bool_out = got_comp && got_timer
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -405,6 +527,8 @@ fn test_tasks_reactor_contract() ! {
 		'reactor-wait-into-canceled-and-domain-mismatch',
 		'reactor-completion-submit-and-deliver-with-id',
 		'reactor-close-rejects-subsequent-operations',
+		'reactor-wake-burst-coalesced-single-delivery',
+		'reactor-rearm-delivers-post-wake-completion-and-timer',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'tasks-reactor'

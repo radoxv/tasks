@@ -840,3 +840,420 @@ fn test_stop_cancel_now_cancels_active_batch_and_owner_destroy_fence() {
 	t.wait()
 	assert arg.err_code != 0
 }
+
+struct GuidedCollectData {
+mut:
+	covered   &u64 = unsafe { nil }
+	chunk_cnt u64
+	max_chunk u64
+	min_chunk u64
+}
+
+fn guided_record_chunk(mut _ bctx.Context, part Partition, ud voidptr) ! {
+	mut d := unsafe { &GuidedCollectData(ud) }
+	len := u64(part.end - part.start)
+	stdatomic.add_u64(&d.chunk_cnt, 1)
+	for {
+		cur := stdatomic.load_u64(&d.max_chunk)
+		if len <= cur || stdatomic.compare_and_swap_u64(&d.max_chunk, cur, len) {
+			break
+		}
+	}
+	for {
+		cur := stdatomic.load_u64(&d.min_chunk)
+		if (cur != 0 && len >= cur) || stdatomic.compare_and_swap_u64(&d.min_chunk, cur, len) {
+			break
+		}
+	}
+	for i := part.start; i < part.end; i++ {
+		unsafe {
+			stdatomic.add_u64(&d.covered[i], 1)
+		}
+	}
+}
+
+fn guided_fail_first_chunk(mut _ bctx.Context, part Partition, ud voidptr) ! {
+	if part.start == 0 {
+		return errors.new_literal(91077, .unavailable, 'guided chunk zero failed')
+	}
+	if ud != unsafe { nil } {
+		mut cnt := unsafe { &u64(ud) }
+		stdatomic.add_u64(cnt, 1)
+	}
+}
+
+struct GuidedNestedData {
+mut:
+	pool     Pool
+	done_sem &sync.Semaphore = unsafe { nil }
+	fe_code  int
+	map_code int
+}
+
+fn guided_nested_cb(mut ctx bctx.Context, ud voidptr) ! {
+	mut d := unsafe { &GuidedNestedData(ud) }
+	gopts := GuidedOptions{
+		min_chunk:     2
+		factor:        2
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}
+	if _ := d.pool.for_each_guided(mut ctx, gopts, 4, guided_record_chunk, unsafe { nil }) {
+	} else {
+		d.fe_code = errors.code_of(err)
+		errors.destroy_error(err)
+	}
+	inp := [1, 2]
+	mut out := [0, 0]
+	if _ := map_into_guided[int, int](mut d.pool, mut ctx, gopts, inp, mut out, double_map_fn,
+		unsafe { nil })
+	{
+	} else {
+		d.map_code = errors.code_of(err)
+		errors.destroy_error(err)
+	}
+	unsafe {
+		inp.free()
+		out.free()
+	}
+	d.done_sem.post()
+}
+
+fn test_guided_chunk_size_and_validation() {
+	assert (compute_guided_chunk_size(0, 4, 2, 2) or { -1 }) == 0
+	assert (compute_guided_chunk_size(100, 4, 4, 2) or { -1 }) == 13
+	assert (compute_guided_chunk_size(10, 4, 4, 2) or { -1 }) == 4
+	assert (compute_guided_chunk_size(3, 4, 4, 2) or { -1 }) == 3
+
+	// Shrinking guided schedule reaches 0 with exact coverage
+	mut rem := 100
+	mut prev := 101
+	mut steps := 0
+	for rem > 0 {
+		sz := compute_guided_chunk_size(rem, 4, 3, 2) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		assert sz >= 1 && sz <= rem
+		assert sz <= prev
+		prev = sz
+		rem -= sz
+		steps++
+	}
+	assert rem == 0 && steps > 1
+
+	// Fail-closed validation
+	if _ := compute_guided_chunk_size(-1, 4, 2, 2) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if _ := compute_guided_chunk_size(10, 0, 2, 2) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := compute_guided_chunk_size(10, 4, 0, 2) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := compute_guided_chunk_size(10, 4, 2, 0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+}
+
+fn test_pool_for_each_guided_map_into_guided_and_policies() {
+	mut zero_pool := Pool{}
+	mut bg := bctx.background()
+	valid_opts := GuidedOptions{
+		min_chunk:     2
+		factor:        2
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}
+	if _ := zero_pool.for_each_guided(mut bg, valid_opts, 8, guided_record_chunk, unsafe { nil }) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+
+	mut p := new_pool(PoolConfig{
+		worker_count:   2
+		queue_capacity: 8
+		max_callbacks:  8
+		max_children:   8
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		p.destroy()
+	}
+	if _ := p.for_each_guided(mut bg, valid_opts, 8, guided_record_chunk, unsafe { nil }) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_not_started
+		errors.destroy_error(err)
+	}
+	p.start() or {
+		unsafe { err.free() }
+		assert false
+	}
+
+	// Reject unset error policy and non-positive min_chunk/factor
+	if _ := p.for_each_guided(mut bg, GuidedOptions{
+		min_chunk:     2
+		factor:        2
+		error_policy:  .unset
+		max_callbacks: 4
+		max_children:  4
+	}, 8, guided_record_chunk, unsafe { nil })
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// Zero-length guided batch is a clean no-op
+	p.for_each_guided(mut bg, valid_opts, 0, guided_record_chunk, unsafe { nil }) or {
+		unsafe { err.free() }
+		assert false
+	}
+
+	// Full coverage with shrinking chunks
+	n := 64
+	mut cov := []u64{len: n, cap: n}
+	defer {
+		unsafe { cov.free() }
+	}
+	mut gd := GuidedCollectData{
+		covered: unsafe { &u64(cov.data) }
+	}
+	p.for_each_guided(mut bg, valid_opts, n, guided_record_chunk, voidptr(&gd)) or {
+		unsafe { err.free() }
+		assert false
+	}
+	for i := 0; i < n; i++ {
+		assert cov[i] == 1
+	}
+	assert stdatomic.load_u64(&gd.chunk_cnt) > 2
+	assert stdatomic.load_u64(&gd.max_chunk) >= stdatomic.load_u64(&gd.min_chunk)
+
+	// map_into_guided exact index preservation + length mismatch atomicity + overlap rejection
+	inp := [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+	mut out := []int{len: inp.len, cap: inp.len}
+	mut factor := 3
+	defer {
+		unsafe {
+			inp.free()
+			out.free()
+		}
+	}
+	map_into_guided[int, int](mut p, mut bg, valid_opts, inp, mut out, double_map_fn,
+		voidptr(&factor)) or {
+		unsafe { err.free() }
+		assert false
+	}
+	for i := 0; i < inp.len; i++ {
+		assert out[i] == inp[i] * 3
+	}
+
+	mut short_out := [41, 42]
+	defer {
+		unsafe { short_out.free() }
+	}
+	if _ := map_into_guided[int, int](mut p, mut bg, valid_opts, inp, mut short_out, double_map_fn,
+		voidptr(&factor))
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_length_mismatch
+		errors.destroy_error(err)
+	}
+	assert short_out[0] == 41 && short_out[1] == 42
+
+	// ErrorPolicy .fail_fast propagates foreign error code/category
+	if _ := p.for_each_guided(mut bg, valid_opts, 16, guided_fail_first_chunk, unsafe { nil }) {
+		assert false
+	} else {
+		assert errors.code_of(err) == 91077
+		assert errors.category_of(err) == .unavailable
+		errors.destroy_error(err)
+	}
+
+	// ErrorPolicy .collect_all runs remaining chunks and returns err_batch_failed
+	mut ok_chunks := u64(0)
+	if _ := p.for_each_guided(mut bg, GuidedOptions{
+		min_chunk:     2
+		factor:        2
+		error_policy:  .collect_all
+		max_callbacks: 4
+		max_children:  4
+	}, 20, guided_fail_first_chunk, voidptr(&ok_chunks))
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_batch_failed
+		assert errors.category_of(err) == .internal
+		errors.destroy_error(err)
+	}
+	assert stdatomic.load_u64(&ok_chunks) >= 1
+
+	// Pre-canceled context rejected with err_canceled
+	mut cctx, mut cch := bctx.with_cancel(mut bg, bctx.ContextOptions{
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	cch.cancel()
+	if _ := p.for_each_guided(mut cctx, valid_opts, 16, guided_record_chunk, voidptr(&gd)) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_canceled
+		errors.destroy_error(err)
+	}
+	cch.close()
+	cctx.destroy()
+
+	// Nested deadlock from pool worker rejected for both for_each_guided and map_into_guided
+	mut sem := sync.new_semaphore()
+	defer {
+		sem.destroy()
+		unsafe { free(sem) }
+	}
+	mut nd := GuidedNestedData{
+		pool:     p.clone_handle() or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		done_sem: sem
+	}
+	defer {
+		nd.pool.destroy()
+	}
+	p.submit(mut bg, guided_nested_cb, voidptr(&nd)) or {
+		unsafe { err.free() }
+		assert false
+	}
+	sem.wait()
+	assert nd.fe_code == err_nested_deadlock
+	assert nd.map_code == err_nested_deadlock
+
+	p.stop(.drain) or {
+		unsafe { err.free() }
+		assert false
+	}
+	st := p.stats()
+	assert st.completed + st.failed == st.submitted
+	assert st.discarded == 0
+}
+
+struct GuidedCancelRaceArg {
+mut:
+	pool      Pool
+	entered   &sync.Semaphore = unsafe { nil }
+	done      &sync.Semaphore = unsafe { nil }
+	err_code  int
+	completed u64
+}
+
+fn guided_block_until_cancel(mut ctx bctx.Context, part Partition, ud voidptr) ! {
+	mut arg := unsafe { &GuidedCancelRaceArg(ud) }
+	if part.start == 0 {
+		arg.entered.post()
+		for !ctx.is_done() {
+			time.sleep(1 * time.millisecond)
+		}
+		return
+	}
+	stdatomic.add_u64(&arg.completed, 1)
+}
+
+fn guided_cancel_runner(arg_in &GuidedCancelRaceArg) {
+	mut arg := unsafe { &GuidedCancelRaceArg(arg_in) }
+	mut bg := bctx.background()
+	arg.pool.for_each_guided(mut bg, GuidedOptions{
+		min_chunk:     2
+		factor:        2
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}, 64, guided_block_until_cancel, voidptr(arg)) or {
+		arg.err_code = errors.code_of(err)
+		errors.destroy_error(err)
+	}
+	arg.done.post()
+}
+
+fn test_pool_for_each_guided_stop_cancel_now_never_returns_false_success() {
+	mut p := new_pool(PoolConfig{
+		worker_count:   1
+		queue_capacity: 4
+		max_callbacks:  4
+		max_children:   4
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		p.destroy()
+	}
+	p.start() or {
+		unsafe { err.free() }
+		assert false
+	}
+	mut entered := sync.new_semaphore()
+	mut done := sync.new_semaphore()
+	defer {
+		entered.destroy()
+		done.destroy()
+		unsafe {
+			free(entered)
+			free(done)
+		}
+	}
+	mut arg := &GuidedCancelRaceArg{
+		pool:    p.clone_handle() or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		entered: entered
+		done:    done
+	}
+	defer {
+		arg.pool.destroy()
+		unsafe { free(arg) }
+	}
+	t := spawn guided_cancel_runner(arg)
+	entered.wait()
+	// Even though chunk 0 returns nil after ctx.is_done(), remaining range [chunk0_end, 64)
+	// was never executed: for_each_guided MUST return err_closed (never false success).
+	p.stop(.cancel_now) or {
+		unsafe { err.free() }
+		assert false
+	}
+	done.wait()
+	t.wait()
+	assert arg.err_code == err_closed
+	st := p.stats()
+	assert st.completed + st.failed + st.discarded == st.submitted
+}

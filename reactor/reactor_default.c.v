@@ -6,8 +6,9 @@ import time
 
 struct PlatformBackend {
 mut:
-	wake_sem     &sync.Semaphore = unsafe { nil }
-	wake_pending u64
+	wake_sem      &sync.Semaphore = unsafe { nil }
+	wake_pending  u64
+	wake_syscalls u64
 }
 
 fn platform_capabilities() BackendCapabilities {
@@ -22,6 +23,7 @@ fn platform_capabilities() BackendCapabilities {
 fn platform_init(mut pb PlatformBackend) int {
 	pb.wake_sem = sync.new_semaphore()
 	stdatomic.store_u64(&pb.wake_pending, 0)
+	stdatomic.store_u64(&pb.wake_syscalls, 0)
 	return 0
 }
 
@@ -55,17 +57,39 @@ fn platform_deregister_fd(mut pb PlatformBackend, fd int) int {
 	return -2
 }
 
+fn platform_is_wake_notified(pb &PlatformBackend) bool {
+	return stdatomic.load_u64(&pb.wake_pending) == 1
+}
+
+// Must be called while holding st.wake_mtx.
+// Posts the semaphore token BEFORE publishing wake_pending = 1.
 fn platform_wake(mut pb PlatformBackend) int {
-	if stdatomic.compare_and_swap_u64(&pb.wake_pending, 0, 1) {
-		if pb.wake_sem != unsafe { nil } {
-			pb.wake_sem.post()
-		}
+	if stdatomic.load_u64(&pb.wake_pending) == 1 {
+		return 0
 	}
+	if pb.wake_sem != unsafe { nil } {
+		pb.wake_sem.post()
+		stdatomic.add_u64(&pb.wake_syscalls, 1)
+	}
+	stdatomic.store_u64(&pb.wake_pending, 1)
 	return 0
 }
 
-fn platform_drain_wake(pb &PlatformBackend) {
-	_ = pb
+fn platform_wake_force(mut pb PlatformBackend) int {
+	if pb.wake_sem != unsafe { nil } {
+		pb.wake_sem.post()
+		stdatomic.add_u64(&pb.wake_syscalls, 1)
+	}
+	stdatomic.store_u64(&pb.wake_pending, 1)
+	return 0
+}
+
+fn platform_drain_wake(mut pb PlatformBackend) {
+	if stdatomic.compare_and_swap_u64(&pb.wake_pending, 1, 0) {
+		if pb.wake_sem != unsafe { nil } {
+			pb.wake_sem.timed_wait(0)
+		}
+	}
 }
 
 struct RawPollEvent {

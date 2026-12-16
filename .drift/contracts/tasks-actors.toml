@@ -117,6 +117,74 @@ then.error_code = ""
 then.int_output = 3
 then.text_output = "restarted_all"
 
+[cases.drr-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "drr_zero_uninitialized"
+then.ok = false
+then.error_code = "30502"
+then.category = "invalid_input"
+
+[cases.drr-invalid-deficit-below-max-cost-rejected]
+at = ["unit"]
+writes = []
+when.operation = "drr_invalid_queue_cfg"
+when.int_input = 50
+when.int_arg = 40
+then.ok = false
+then.error_code = "30501"
+then.category = "invalid_input"
+
+[cases.drr-heterogeneous-cost-fairness-and-conservation]
+at = ["unit"]
+writes = []
+when.operation = "drr_fairness_1to100"
+when.int_limit = 100
+when.int_input = 1000
+then.ok = true
+then.error_code = ""
+then.int_output = 500
+then.int_secondary = 500
+then.bool_output = true
+
+[cases.drr-removed-queue-stale-handle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "drr_stale_handle"
+then.ok = false
+then.error_code = "30508"
+then.category = "conflict"
+
+[cases.drr-cost-above-max-cost-rejected]
+at = ["unit"]
+writes = []
+when.operation = "drr_cost_above_max"
+when.int_limit = 20
+when.int_input = 21
+then.ok = false
+then.error_code = "30510"
+then.category = "limit_exceeded"
+
+[cases.drr-close-rejects-enqueue-and-drains]
+at = ["unit"]
+writes = []
+when.operation = "drr_close_drain"
+when.samples = [11, 22]
+then.ok = false
+then.error_code = "30505"
+then.category = "closed"
+then.items = [11, 22]
+
+[cases.drr-remove-active-head-mid-turn-advances-cleanly]
+at = ["unit"]
+writes = []
+when.operation = "drr_remove_active_head"
+then.ok = true
+then.error_code = ""
+then.int_output = 202
+then.int_secondary = 1
+then.bool_output = true
+
 [approval]
 behavior_ref = "dr2b:00c7e625a3cb"
 assurance_ref = "dr2a:3899198df6de"
