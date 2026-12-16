@@ -274,6 +274,36 @@ fn steal_from_state[T](mut st WorkDequeState[T]) ?T {
 	return none
 }
 
+fn steal_batch_from_state[T](mut st WorkDequeState[T], mut out []T, max_batch int) int {
+	if out.len <= 0 || max_batch <= 0 {
+		return 0
+	}
+	t0 := stdatomic.load_u64(&st.top)
+	b0 := stdatomic.load_u64(&st.bottom)
+	if t0 >= b0 {
+		return 0
+	}
+	avail := b0 - t0
+	mut target := avail / 2
+	if target == 0 {
+		target = 1
+	}
+	limit := if max_batch < out.len { u64(max_batch) } else { u64(out.len) }
+	if target > limit {
+		target = limit
+	}
+	mut count := 0
+	for count < int(target) {
+		if v := steal_from_state(mut st) {
+			out[count] = v
+			count++
+		} else {
+			break
+		}
+	}
+	return count
+}
+
 // steal steals the oldest element from the top of d (thread-safe FIFO).
 // Claims a temporary stealer slot up to max_stealers; use clone_stealer() for dedicated multi-thief stealing.
 pub fn (mut d WorkDeque[T]) steal() ?T {
@@ -281,6 +311,9 @@ pub fn (mut d WorkDeque[T]) steal() ?T {
 		return none
 	}
 	mut st := d.state
+	if stdatomic.load_u64(&st.top) >= stdatomic.load_u64(&st.bottom) {
+		return none
+	}
 	for {
 		cur := stdatomic.load_u64(&st.live_stealers)
 		if cur >= u64(st.max_stealers) {
@@ -294,6 +327,39 @@ pub fn (mut d WorkDeque[T]) steal() ?T {
 		stdatomic.sub_u64(&st.live_stealers, 1)
 	}
 	return steal_from_state(mut st)
+}
+
+// steal_batch_into performs up to min(out.len, max_batch, max(1, avail / 2)) individually
+// linearizable FIFO steals from the top of d into out[0..n], returning n.
+// Concurrent thieves may interleave between individual steals without drops or duplicates.
+// Fails closed on uninitialized deque, non-positive max_batch, or empty out buffer.
+pub fn (mut d WorkDeque[T]) steal_batch_into(mut out []T, max_batch int) !int {
+	if d.state == unsafe { nil } {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized work deque')
+	}
+	if max_batch <= 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'max_batch must be positive')
+	}
+	if out.len == 0 {
+		return errors.new_literal(err_invalid_input, .invalid_input, 'output buffer must be non-empty')
+	}
+	mut st := d.state
+	if stdatomic.load_u64(&st.top) >= stdatomic.load_u64(&st.bottom) {
+		return 0
+	}
+	for {
+		cur := stdatomic.load_u64(&st.live_stealers)
+		if cur >= u64(st.max_stealers) {
+			return 0
+		}
+		if stdatomic.compare_and_swap_u64(&st.live_stealers, cur, cur + 1) {
+			break
+		}
+	}
+	defer {
+		stdatomic.sub_u64(&st.live_stealers, 1)
+	}
+	return steal_batch_from_state(mut st, mut out, max_batch)
 }
 
 // len returns the approximate current number of elements in d.
@@ -333,6 +399,23 @@ pub fn (mut s WorkStealer[T]) steal() ?T {
 		return none
 	}
 	return steal_from_state(mut s.state)
+}
+
+// steal_batch_into performs up to min(out.len, max_batch, max(1, avail / 2)) individually
+// linearizable FIFO steals from the associated WorkDeque into out[0..n], returning n.
+// Concurrent thieves may interleave between individual steals without drops or duplicates.
+// Fails closed on uninitialized stealer, non-positive max_batch, or empty out buffer.
+pub fn (mut s WorkStealer[T]) steal_batch_into(mut out []T, max_batch int) !int {
+	if s.state == unsafe { nil } {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized work stealer')
+	}
+	if max_batch <= 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'max_batch must be positive')
+	}
+	if out.len == 0 {
+		return errors.new_literal(err_invalid_input, .invalid_input, 'output buffer must be non-empty')
+	}
+	return steal_batch_from_state(mut s.state, mut out, max_batch)
 }
 
 // len returns the approximate current number of elements in the associated WorkDeque.
@@ -408,6 +491,7 @@ struct StealTask {
 }
 
 const max_worker_group_depth = 64
+const scheduler_steal_max_batch = 4
 
 struct JoinGroupState {
 mut:
@@ -420,8 +504,8 @@ mut:
 	group_id        u64
 	ancestor_ids    [max_worker_group_depth]u64
 	ancestor_len    int
-	admitted        int
-	pending         int
+	admitted        u64
+	pending         u64
 	has_first_error bool
 	first_err_code  int
 	first_err_cat   errors.Code
@@ -447,13 +531,19 @@ mut:
 	worker_tids         []u64
 	worker_group_stacks [][]u64
 	worker_group_depths []int
+	worker_steal_cursor []int
+	worker_locals       []WorkerLocal
 	threads             []thread
 	joined              []bool
 	started             bool
 	running             bool
 	closed              bool
+	started_flag        u64
 	closed_flag         u64
 	cancel_now          u64
+	global_pending      u64
+	sleeping_workers    u64
+	wake_notified       u64
 	ref_count           u64
 	next_group_id       u64
 	submitted           u64
@@ -574,10 +664,10 @@ fn stop_scheduler_state(mut st SchedulerState, mode workers.ShutdownMode) {
 	if mode == .cancel_now {
 		stdatomic.store_u64(&st.cancel_now, 1)
 	}
+	stdatomic.store_u64(&st.closed_flag, 1)
 	if !already_closed {
 		st.global_q.close()
 	}
-	stdatomic.store_u64(&st.closed_flag, 1)
 	n_threads := st.threads.len
 	st.mtx.unlock()
 
@@ -621,6 +711,8 @@ fn release_scheduler_state(mut st SchedulerState) {
 		}
 		st.worker_group_stacks.free()
 		st.worker_group_depths.free()
+		st.worker_steal_cursor.free()
+		st.worker_locals.free()
 		st.deques.free()
 		st.worker_tids.free()
 		st.threads.free()
@@ -657,53 +749,138 @@ fn finish_group_task(jg_in &JoinGroupState, discarded bool, failed bool, err_cod
 		return
 	}
 	mut jg := unsafe { &JoinGroupState(jg_in) }
-	mut trigger_fail_fast := false
-	jg.mtx.lock()
-	if discarded {
-		jg.any_discarded = true
-	} else if failed {
-		if !jg.has_first_error {
-			jg.has_first_error = true
-			jg.first_err_code = if err_code == 0 { err_group_failed } else { err_code }
-			jg.first_err_cat = if err_code == 0 { errors.Code.internal } else { err_cat }
+	if discarded || failed {
+		mut trigger_fail_fast := false
+		jg.mtx.lock()
+		if discarded {
+			jg.any_discarded = true
+		} else if failed {
+			if !jg.has_first_error {
+				jg.has_first_error = true
+				jg.first_err_code = if err_code == 0 { err_group_failed } else { err_code }
+				jg.first_err_cat = if err_code == 0 { errors.Code.internal } else { err_cat }
+			}
+			if jg.cfg.error_policy == .fail_fast {
+				trigger_fail_fast = true
+			}
 		}
-		if jg.cfg.error_policy == .fail_fast {
-			trigger_fail_fast = true
+		jg.mtx.unlock()
+		if trigger_fail_fast {
+			jg.cancel_h.cancel()
 		}
 	}
-	jg.mtx.unlock()
-	if trigger_fail_fast {
-		jg.cancel_h.cancel()
-	}
-	jg.mtx.lock()
-	jg.pending--
-	is_done := jg.pending == 0
-	jg.mtx.unlock()
-	if is_done {
+	if stdatomic.sub_u64(&jg.pending, 1) == 0 {
 		jg.done_sem.post()
 	}
 	release_join_group_state(mut jg)
 }
 
+fn wake_idle_worker(mut st SchedulerState) {
+	if stdatomic.load_u64(&st.sleeping_workers) > 0
+		&& stdatomic.compare_and_swap_u64(&st.wake_notified, 0, 1) {
+		st.wake_sem.post()
+	}
+}
+
 fn pop_or_steal_task(mut st SchedulerState, w_idx int) ?StealTask {
 	if task := st.deques[w_idx].pop_bottom() {
 		stdatomic.add_u64(&st.local_pops, 1)
+		if st.cfg.worker_count > 1 && st.deques[w_idx].len() > 0 {
+			wake_idle_worker(mut st)
+		}
 		return task
 	}
-	val, ok := st.global_q.try_pop() or {
-		unsafe { err.free() }
-		StealTask{}, false
-	}
-	if ok {
-		stdatomic.add_u64(&st.global_pops, 1)
-		return val
+	if stdatomic.load_u64(&st.global_pending) > 0 {
+		val, ok := st.global_q.try_pop() or {
+			unsafe { err.free() }
+			StealTask{}, false
+		}
+		if ok {
+			rem := stdatomic.sub_u64(&st.global_pending, 1)
+			stdatomic.add_u64(&st.global_pops, 1)
+			if st.cfg.worker_count > 1 && rem > 0 {
+				wake_idle_worker(mut st)
+			}
+			return val
+		}
 	}
 	n := st.cfg.worker_count
-	for off := 1; off < n; off++ {
+	if n <= 1 {
+		return none
+	}
+	start_off := st.worker_steal_cursor[w_idx] % (n - 1) + 1
+	local_cap := st.deques[w_idx].cap()
+	for i := 0; i < n - 1; i++ {
+		off := (start_off - 1 + i) % (n - 1) + 1
 		peer := (w_idx + off) % n
-		if task := st.deques[peer].steal() {
+		mut peer_st := st.deques[peer].state
+		if peer_st == unsafe { nil } {
+			continue
+		}
+		t0 := stdatomic.load_u64(&peer_st.top)
+		b0 := stdatomic.load_u64(&peer_st.bottom)
+		if t0 >= b0 {
+			continue
+		}
+		// Scheduler owns all per-worker deques with max_stealers == worker_count;
+		// at most worker_count - 1 peers steal concurrently, so steal_from_state
+		// directly preserves total_slots = cap + max_stealers with zero live_stealers CAS.
+		if first := steal_from_state(mut peer_st) {
+			st.worker_steal_cursor[w_idx] = (start_off + i) % (n - 1)
+			mut stolen := u64(1)
+			if stdatomic.load_u64(&st.cancel_now) == 0 {
+				avail := b0 - t0
+				mut want := avail / 2
+				if want > u64(scheduler_steal_max_batch) {
+					want = u64(scheduler_steal_max_batch)
+				}
+				// local deque was just observed empty; leave room strictly < local_cap.
+				max_extra := if local_cap > 1 { u64(local_cap - 1) } else { u64(0) }
+				mut extra_budget := if want > 1 { want - 1 } else { u64(0) }
+				if extra_budget > max_extra {
+					extra_budget = max_extra
+				}
+				for k := u64(0); k < extra_budget; k++ {
+					if stdatomic.load_u64(&st.cancel_now) == 1 {
+						break
+					}
+					if st.deques[w_idx].len() >= local_cap {
+						break
+					}
+					if extra := steal_from_state(mut peer_st) {
+						pushed := st.deques[w_idx].try_push_bottom(extra) or {
+							unsafe { err.free() }
+							false
+						}
+						if pushed {
+							stolen++
+						} else {
+							// Defensive fallback: never drop an already-stolen task.
+							stdatomic.add_u64(&st.global_pending, 1)
+							g_ok := st.global_q.try_push(extra) or {
+								unsafe { err.free() }
+								false
+							}
+							if g_ok {
+								stolen++
+								wake_idle_worker(mut st)
+							} else {
+								stdatomic.sub_u64(&st.global_pending, 1)
+								stdatomic.add_u64(&st.steals, 2)
+								run_steal_task(mut st, w_idx, extra)
+								return first
+							}
+						}
+					} else {
+						break
+					}
+				}
+			}
 			stdatomic.add_u64(&st.steals, 1)
-			return task
+			if stolen > 1 && n > 2 {
+				wake_idle_worker(mut st)
+			}
+			return first
 		}
 	}
 	return none
@@ -745,18 +922,14 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 		st.worker_group_stacks[w_idx][d] = t.group_id
 		st.worker_group_depths[w_idx] = d + 1
 	}
-	mut local := &WorkerLocal{
-		state:           st
-		sched_id:        st.sched_id
-		worker_idx:      w_idx
-		active_group_id: t.group_id
-	}
+	prev_gid := st.worker_locals[w_idx].active_group_id
+	st.worker_locals[w_idx].active_group_id = t.group_id
 	mut task_ok := false
 	mut raw_code := 0
 	mut raw_cat := errors.Code.internal
 	if t.group != unsafe { nil } {
 		mut jg := unsafe { &JoinGroupState(t.group) }
-		if _ := t.work(mut *local, mut jg.ctx, t.user_data) {
+		if _ := t.work(mut st.worker_locals[w_idx], mut jg.ctx, t.user_data) {
 			task_ok = true
 		} else {
 			raw_code = errors.code_of(err)
@@ -764,7 +937,7 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 			errors.destroy_error(err)
 		}
 	} else {
-		if _ := t.work(mut *local, mut st.ctx, t.user_data) {
+		if _ := t.work(mut st.worker_locals[w_idx], mut st.ctx, t.user_data) {
 			task_ok = true
 		} else {
 			raw_code = errors.code_of(err)
@@ -772,17 +945,16 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 			errors.destroy_error(err)
 		}
 	}
+	st.worker_locals[w_idx].active_group_id = prev_gid
 	if task_ok {
 		stdatomic.add_u64(&st.executed, 1)
 		st.worker_group_depths[w_idx] = prev_depth
-		unsafe { free(local) }
 		finish_group_task(t.group, false, false, 0, .internal)
 	} else {
 		code := if raw_code == 0 { err_group_failed } else { raw_code }
 		cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
 		stdatomic.add_u64(&st.failed, 1)
 		st.worker_group_depths[w_idx] = prev_depth
-		unsafe { free(local) }
 		finish_group_task(t.group, false, true, code, cat)
 	}
 }
@@ -813,7 +985,21 @@ fn scheduler_worker_entry(st_in &SchedulerState, w_idx int) {
 			}
 			break
 		}
+		stdatomic.add_u64(&st.sleeping_workers, 1)
+		if task := pop_or_steal_task(mut st, w_idx) {
+			stdatomic.sub_u64(&st.sleeping_workers, 1)
+			stdatomic.store_u64(&st.wake_notified, 0)
+			run_steal_task(mut st, w_idx, task)
+			continue
+		}
+		if stdatomic.load_u64(&st.closed_flag) == 1 {
+			stdatomic.sub_u64(&st.sleeping_workers, 1)
+			stdatomic.store_u64(&st.wake_notified, 0)
+			continue
+		}
 		st.wake_sem.timed_wait(5 * time.millisecond)
+		stdatomic.sub_u64(&st.sleeping_workers, 1)
+		stdatomic.store_u64(&st.wake_notified, 0)
 	}
 }
 
@@ -824,6 +1010,7 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 		|| !memory.check_array_metadata_cap(cfg.worker_count, u64(sizeof(voidptr)))
 		|| !memory.check_array_metadata_cap(cfg.worker_count, u64(sizeof(bool)))
 		|| !memory.check_array_metadata_cap(cfg.worker_count, u64(sizeof(WorkDeque[StealTask])))
+		|| !memory.check_array_metadata_cap(cfg.worker_count, u64(sizeof(WorkerLocal)))
 		|| !memory.check_array_metadata_cap(cfg.worker_count, u64(sizeof([]u64))) {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'worker_count exceeds array metadata capacity')
 	}
@@ -890,11 +1077,20 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 		worker_tids:         []u64{len: cfg.worker_count, cap: cfg.worker_count}
 		worker_group_stacks: group_stacks
 		worker_group_depths: []int{len: cfg.worker_count, cap: cfg.worker_count}
+		worker_steal_cursor: []int{len: cfg.worker_count, cap: cfg.worker_count}
+		worker_locals:       []WorkerLocal{len: cfg.worker_count, cap: cfg.worker_count}
 		threads:             []thread{cap: cfg.worker_count}
 		joined:              []bool{cap: cfg.worker_count}
 		ref_count:           1
 	}
 	st.sched_id = u64(voidptr(st))
+	for i := 0; i < cfg.worker_count; i++ {
+		st.worker_locals[i] = WorkerLocal{
+			state:      st
+			sched_id:   st.sched_id
+			worker_idx: i
+		}
+	}
 	return Scheduler{
 		state:    st
 		is_owner: true
@@ -931,6 +1127,7 @@ pub fn (mut s Scheduler) start() ! {
 	}
 	st.started = true
 	st.running = true
+	stdatomic.store_u64(&st.started_flag, 1)
 	for i := 0; i < st.cfg.worker_count; i++ {
 		st.threads << spawn scheduler_worker_entry(st, i)
 		st.joined << false
@@ -960,10 +1157,12 @@ pub fn (mut s Scheduler) try_submit(work StealWorkFn, user_data voidptr) !bool {
 		st.mtx.unlock()
 		return errors.new_literal(err_closed, .closed, 'scheduler is closed')
 	}
+	stdatomic.add_u64(&st.global_pending, 1)
 	ok := st.global_q.try_push(StealTask{
 		work:      work
 		user_data: user_data
 	}) or {
+		stdatomic.sub_u64(&st.global_pending, 1)
 		code := errors.code_of(err)
 		unsafe { err.free() }
 		st.mtx.unlock()
@@ -971,7 +1170,9 @@ pub fn (mut s Scheduler) try_submit(work StealWorkFn, user_data voidptr) !bool {
 	}
 	if ok {
 		stdatomic.add_u64(&st.submitted, 1)
-		st.wake_sem.post()
+		wake_idle_worker(mut st)
+	} else {
+		stdatomic.sub_u64(&st.global_pending, 1)
 	}
 	st.mtx.unlock()
 	return ok
@@ -1004,16 +1205,18 @@ pub fn (mut s Scheduler) submit(mut ctx bctx.Context, work StealWorkFn, user_dat
 	}
 	st.mtx.unlock()
 
+	stdatomic.add_u64(&st.global_pending, 1)
 	st.global_q.push(mut ctx, StealTask{
 		work:      work
 		user_data: user_data
 	}) or {
+		stdatomic.sub_u64(&st.global_pending, 1)
 		code := errors.code_of(err)
 		unsafe { err.free() }
 		return map_queue_err(code)
 	}
 	stdatomic.add_u64(&st.submitted, 1)
-	st.wake_sem.post()
+	wake_idle_worker(mut st)
 }
 
 // new_join_group creates a structured JoinGroup bound to s and derived from parent.
@@ -1029,6 +1232,10 @@ pub fn (mut s Scheduler) new_join_group(mut parent bctx.Context, cfg JoinGroupCo
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid join group config')
 	}
 	mut st := s.state
+	creator_w := find_worker_index(st)
+	if creator_w >= 0 && st.worker_group_depths[creator_w] >= max_worker_group_depth {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'join group nesting depth exceeded')
+	}
 	ctx, cancel_h := bctx.with_cancel(mut parent, bctx.ContextOptions{
 		max_callbacks: cfg.max_callbacks
 		max_children:  cfg.max_children
@@ -1048,14 +1255,12 @@ pub fn (mut s Scheduler) new_join_group(mut parent bctx.Context, cfg JoinGroupCo
 		ref_count: 1
 	}
 	stdatomic.add_u64(&st.ref_count, 1)
-	creator_w := find_worker_index(st)
 	if creator_w >= 0 {
 		cdepth := st.worker_group_depths[creator_w]
-		limit := if cdepth < max_worker_group_depth { cdepth } else { max_worker_group_depth }
-		for i := 0; i < limit; i++ {
+		for i := 0; i < cdepth; i++ {
 			jg.ancestor_ids[i] = st.worker_group_stacks[creator_w][i]
 		}
-		jg.ancestor_len = limit
+		jg.ancestor_len = cdepth
 	}
 	st.mtx.lock()
 	already_cancel := stdatomic.load_u64(&st.cancel_now) == 1
@@ -1163,7 +1368,7 @@ pub fn (mut l WorkerLocal) push(work StealWorkFn, user_data voidptr) ! {
 		return errors.new_literal(err_full, .limit_exceeded, 'worker local deque is full')
 	}
 	stdatomic.add_u64(&st.submitted, 1)
-	st.wake_sem.post()
+	wake_idle_worker(mut st)
 }
 
 // worker_index returns the zero-based worker index of l (or -1 if uninitialized).
@@ -1196,26 +1401,25 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 			return errors.new_literal(err_invalid_input, .invalid_input, 'worker local belongs to another scheduler')
 		}
 	}
-	st.mtx.lock()
-	if !st.started {
-		st.mtx.unlock()
+	if stdatomic.load_u64(&st.started_flag) == 0 {
 		return errors.new_literal(err_not_started, .conflict, 'scheduler not started')
 	}
-	if st.closed {
-		st.mtx.unlock()
+	if stdatomic.load_u64(&st.closed_flag) == 1 {
 		return errors.new_literal(err_closed, .closed, 'scheduler is closed')
 	}
-	st.mtx.unlock()
 
-	jg_st.mtx.lock()
-	if jg_st.admitted >= jg_st.cfg.max_tasks {
-		jg_st.mtx.unlock()
-		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'join group max_tasks exceeded')
+	max_t := u64(jg_st.cfg.max_tasks)
+	for {
+		cur := stdatomic.load_u64(&jg_st.admitted)
+		if cur >= max_t {
+			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'join group max_tasks exceeded')
+		}
+		if stdatomic.compare_and_swap_u64(&jg_st.admitted, cur, cur + 1) {
+			break
+		}
 	}
-	jg_st.admitted++
-	jg_st.pending++
+	stdatomic.add_u64(&jg_st.pending, 1)
 	stdatomic.add_u64(&jg_st.ref_count, 1)
-	jg_st.mtx.unlock()
 
 	task := StealTask{
 		work:      work
@@ -1236,7 +1440,11 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 		}
 	}
 	if !enqueued {
+		mut reserved_global := true
+		stdatomic.add_u64(&st.global_pending, 1)
 		ok := st.global_q.try_push(task) or {
+			stdatomic.sub_u64(&st.global_pending, 1)
+			reserved_global = false
 			code := errors.code_of(err)
 			unsafe { err.free() }
 			enqueue_err_code = if code == queue.err_closed { err_closed } else { err_full }
@@ -1244,16 +1452,21 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 		}
 		if ok {
 			enqueued = true
-		} else if enqueue_err_code == 0 {
-			enqueue_err_code = err_full
+		} else {
+			if reserved_global {
+				stdatomic.sub_u64(&st.global_pending, 1)
+			}
+			if enqueue_err_code == 0 {
+				enqueue_err_code = err_full
+			}
 		}
 	}
 
 	if !enqueued {
-		jg_st.mtx.lock()
-		jg_st.admitted--
-		jg_st.pending--
-		jg_st.mtx.unlock()
+		stdatomic.sub_u64(&jg_st.admitted, 1)
+		if stdatomic.sub_u64(&jg_st.pending, 1) == 0 {
+			jg_st.done_sem.post()
+		}
 		stdatomic.sub_u64(&jg_st.ref_count, 1)
 		if enqueue_err_code == err_closed {
 			return errors.new_literal(err_closed, .closed, 'scheduler is closed')
@@ -1262,7 +1475,7 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 	}
 
 	stdatomic.add_u64(&st.submitted, 1)
-	st.wake_sem.post()
+	wake_idle_worker(mut st)
 }
 
 // fork admits work into jg via the scheduler's global queue.
@@ -1291,10 +1504,7 @@ fn wait_for_group_quiescence(mut jg_st JoinGroupState, w_idx int, mut wait_ctx b
 	mut canceled_by_ctx := false
 	if w_idx >= 0 {
 		for {
-			jg_st.mtx.lock()
-			rem := jg_st.pending
-			jg_st.mtx.unlock()
-			if rem == 0 {
+			if stdatomic.load_u64(&jg_st.pending) == 0 {
 				return
 			}
 			if !canceled_by_ctx && wait_ctx.is_initialized() && wait_ctx.cause_code() != 0 {
@@ -1309,10 +1519,7 @@ fn wait_for_group_quiescence(mut jg_st JoinGroupState, w_idx int, mut wait_ctx b
 		}
 	} else {
 		for {
-			jg_st.mtx.lock()
-			rem := jg_st.pending
-			jg_st.mtx.unlock()
-			if rem == 0 {
+			if stdatomic.load_u64(&jg_st.pending) == 0 {
 				return
 			}
 			if !canceled_by_ctx && wait_ctx.is_initialized() {

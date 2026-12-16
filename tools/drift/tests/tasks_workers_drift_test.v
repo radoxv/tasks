@@ -59,6 +59,20 @@ fn worker_mul_map(mut ctx bctx.Context, x int, user_data voidptr) !int {
 	return x * (*factor)
 }
 
+struct GuidedDriftFailCtx {
+	fail_code int
+mut:
+	ok_chunks u64
+}
+
+fn worker_guided_fail_first(mut _ bctx.Context, part workers.Partition, ud voidptr) ! {
+	mut g := unsafe { &GuidedDriftFailCtx(ud) }
+	if part.start == 0 {
+		return errors.new_literal(g.fail_code, .unavailable, 'guided drift failure')
+	}
+	stdatomic.add_u64(&g.ok_chunks, 1)
+}
+
 fn decode_worker_samples(any_val json2.Any) ![]int {
 	arr := any_val as []json2.Any
 	mut out := []int{cap: arr.len}
@@ -363,6 +377,136 @@ fn run_workers_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				items_out << json2.Any(i64(v))
 			}
 		}
+		'pool_guided_map_into' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			mut factor := int(ctx.when_int(case_id, 'int_arg')!)
+			samples := decode_worker_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { samples.free() }
+			}
+			mut p := workers.new_pool(workers.PoolConfig{
+				worker_count:   limit
+				queue_capacity: 8
+				max_callbacks:  8
+				max_children:   8
+			})!
+			defer {
+				p.destroy()
+			}
+			p.start()!
+			mut out := []int{len: samples.len, cap: samples.len}
+			defer {
+				unsafe { out.free() }
+			}
+			workers.map_into_guided[int, int](mut p, mut bg, workers.GuidedOptions{
+				min_chunk:     2
+				factor:        2
+				error_policy:  .fail_fast
+				max_callbacks: 4
+				max_children:  4
+			}, samples, mut out, worker_mul_map, voidptr(&factor))!
+			p.stop(.drain)!
+			items_out = []json2.Any{cap: out.len}
+			for v in out {
+				items_out << json2.Any(i64(v))
+			}
+		}
+		'pool_guided_unset_policy' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			mut p := workers.new_pool(workers.PoolConfig{
+				worker_count:   limit
+				queue_capacity: 8
+				max_callbacks:  4
+				max_children:   4
+			})!
+			defer {
+				p.destroy()
+			}
+			p.start()!
+			mut g := GuidedDriftFailCtx{
+				fail_code: 91077
+			}
+			if _ := p.for_each_guided(mut bg, workers.GuidedOptions{
+				min_chunk:     2
+				factor:        2
+				error_policy:  .unset
+				max_callbacks: 4
+				max_children:  4
+			}, 8, worker_guided_fail_first, voidptr(&g))
+			{
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			p.stop(.drain)!
+		}
+		'pool_guided_fail_fast' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			fcode := int(ctx.when_int(case_id, 'int_input')!)
+			mut p := workers.new_pool(workers.PoolConfig{
+				worker_count:   limit
+				queue_capacity: 8
+				max_callbacks:  8
+				max_children:   8
+			})!
+			defer {
+				p.destroy()
+			}
+			p.start()!
+			mut g := GuidedDriftFailCtx{
+				fail_code: fcode
+			}
+			if _ := p.for_each_guided(mut bg, workers.GuidedOptions{
+				min_chunk:     2
+				factor:        2
+				error_policy:  .fail_fast
+				max_callbacks: 4
+				max_children:  4
+			}, 16, worker_guided_fail_first, voidptr(&g))
+			{
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			p.stop(.drain)!
+		}
+		'pool_guided_collect_all' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			total := int(ctx.when_int(case_id, 'int_input')!)
+			mut p := workers.new_pool(workers.PoolConfig{
+				worker_count:   limit
+				queue_capacity: 8
+				max_callbacks:  8
+				max_children:   8
+			})!
+			defer {
+				p.destroy()
+			}
+			p.start()!
+			mut g := GuidedDriftFailCtx{
+				fail_code: 91088
+			}
+			if _ := p.for_each_guided(mut bg, workers.GuidedOptions{
+				min_chunk:     2
+				factor:        2
+				error_policy:  .collect_all
+				max_callbacks: 4
+				max_children:  4
+			}, total, worker_guided_fail_first, voidptr(&g))
+			{
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			bool_out = stdatomic.load_u64(&g.ok_chunks) >= 1
+			p.stop(.drain)!
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -407,6 +551,10 @@ fn test_tasks_workers_contract() ! {
 		'partitions-disjoint-exact-coverage',
 		'pool-map-into-order-preserving',
 		'pool-map-into-length-mismatch-atomic',
+		'pool-guided-map-into-order-preserving',
+		'pool-guided-unset-policy-rejected',
+		'pool-guided-fail-fast-propagates-error',
+		'pool-guided-collect-all-runs-remaining-chunks',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'tasks-workers'

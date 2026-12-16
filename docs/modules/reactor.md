@@ -136,9 +136,18 @@ mutex-synchronized and safe from other threads while `Reactor` is alive.
 
 ## Key Invariants
 
-1. **Single-waiter & fd-close quiescence:** Only one `wait_into()` runs at a
-   time (`err_busy` on concurrent entry). `wake()` acquires `wake_mtx`, checks
-   `!closed`, and signals the live fd/semaphore; `destroy()` waits for any
+1. **Single-waiter, coalesced wakeups & fd-close quiescence:** Only one
+   `wait_into()` runs at a time (`err_busy` on concurrent entry). Producers
+   publish logical work (`comp_q_len`, timers, `user_wake_pending`, context
+   cancellation, or `closed`) followed by a `seq_cst` `wake_seq` increment, then
+   coalesce redundant OS `eventfd` writes / semaphore posts via atomic
+   `wake_notified` (published only after the backend write succeeds under
+   `wake_mtx`). Before blocking in `epoll_wait` / portable wait, `wait_into()`
+   drains & re-arms `wake_notified = 0` under `wake_mtx` and re-checks
+   `wake_seq` and all logical work sources (Dekker protocol: zero lost wakeups
+   under operational backend primitives, zero nested locks between `mtx` and
+   `wake_mtx`). Concurrent threads calling `wake()` alongside teardown must
+   hold an independent `clone_handle()`; last-handle `destroy()` waits for any
    in-flight `wait_into()` and `wake()` before closing OS fds.
 2. **Level-triggered epoll & stale-event suppression:** Linux registrations are
    level-triggered; deregistering removes the fd via `EPOLL_CTL_DEL` and

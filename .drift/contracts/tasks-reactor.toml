@@ -107,6 +107,28 @@ then.ok = false
 then.error_code = "30403"
 then.category = "closed"
 
+[cases.reactor-wake-burst-coalesced-single-delivery]
+at = ["unit"]
+writes = []
+when.operation = "reactor_wake_coalesced"
+when.int_input = 1000
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+
+[cases.reactor-rearm-delivers-post-wake-completion-and-timer]
+at = ["unit"]
+writes = []
+when.operation = "reactor_rearm_completion_timer"
+when.int_input = 371
+when.int_arg = 372
+then.ok = true
+then.error_code = ""
+then.int_output = 371
+then.int_secondary = 372
+then.bool_output = true
+
 [approval]
 behavior_ref = "dr2b:96114e524d50"
 assurance_ref = "dr2a:eeff9b93e1dd"

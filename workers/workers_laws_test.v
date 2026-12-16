@@ -228,3 +228,140 @@ fn test_law_shutdown_conservation() {
 		}
 	}
 }
+
+struct GuidedOracleData {
+mut:
+	covered  &u64 = unsafe { nil }
+	out      &int = unsafe { nil }
+	inp      &int = unsafe { nil }
+	idx_seen &u64 = unsafe { nil }
+	max_idx  int
+}
+
+fn law_guided_cov_chunk(mut _ bctx.Context, part Partition, ud voidptr) ! {
+	mut d := unsafe { &GuidedOracleData(ud) }
+	assert part.start < part.end
+	if part.index >= 0 && part.index < d.max_idx {
+		unsafe {
+			stdatomic.add_u64(&d.idx_seen[part.index], 1)
+		}
+	}
+	for i := part.start; i < part.end; i++ {
+		unsafe {
+			stdatomic.add_u64(&d.covered[i], 1)
+			d.out[i] = d.inp[i] * 3 - 7
+		}
+	}
+}
+
+fn test_law_guided_differential_oracle_vs_fixed() {
+	seed := u64(0xa5a5_5a5a_1357_2468)
+	mut rng := LcgRng{
+		state: seed
+	}
+	worker_counts := [1, 2, 4]
+	min_chunks := [1, 3, 7]
+	factors := [1, 2, 4]
+	defer {
+		unsafe {
+			worker_counts.free()
+			min_chunks.free()
+			factors.free()
+		}
+	}
+	for wc in worker_counts {
+		mut p := new_pool(PoolConfig{
+			worker_count:   wc
+			queue_capacity: 16
+			max_callbacks:  8
+			max_children:   8
+		}) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		p.start() or {
+			unsafe { err.free() }
+			p.destroy()
+			assert false
+			return
+		}
+		mut ctx := bctx.background()
+		for mc in min_chunks {
+			for fac in factors {
+				n := int(rng.next_u32() % 97) + 1
+				mut inp := []int{len: n, cap: n}
+				mut out_fixed := []int{len: n, cap: n}
+				mut out_guided := []int{len: n, cap: n}
+				mut out_fe := []int{len: n, cap: n}
+				mut cov := []u64{len: n, cap: n}
+				mut idx_seen := []u64{len: n, cap: n}
+				for i := 0; i < n; i++ {
+					inp[i] = int(rng.next_u32() % 2000) - 1000
+				}
+				map_into[int, int](mut p, mut ctx, BatchOptions{
+					chunk_size:    mc
+					error_policy:  .fail_fast
+					max_callbacks: 4
+					max_children:  4
+				}, inp, mut out_fixed, law_transform, unsafe { nil }) or {
+					unsafe { err.free() }
+					assert false
+					return
+				}
+				map_into_guided[int, int](mut p, mut ctx, GuidedOptions{
+					min_chunk:     mc
+					factor:        fac
+					error_policy:  .fail_fast
+					max_callbacks: 4
+					max_children:  4
+				}, inp, mut out_guided, law_transform, unsafe { nil }) or {
+					unsafe { err.free() }
+					assert false
+					return
+				}
+				assert out_guided == out_fixed
+
+				mut od := GuidedOracleData{
+					covered:  unsafe { &u64(cov.data) }
+					out:      unsafe { &int(out_fe.data) }
+					inp:      unsafe { &int(inp.data) }
+					idx_seen: unsafe { &u64(idx_seen.data) }
+					max_idx:  n
+				}
+				p.for_each_guided(mut ctx, GuidedOptions{
+					min_chunk:     mc
+					factor:        fac
+					error_policy:  .fail_fast
+					max_callbacks: 4
+					max_children:  4
+				}, n, law_guided_cov_chunk, voidptr(&od)) or {
+					unsafe { err.free() }
+					assert false
+					return
+				}
+				assert out_fe == out_fixed
+				for i := 0; i < n; i++ {
+					assert cov[i] == 1
+					assert idx_seen[i] <= 1
+				}
+				unsafe {
+					inp.free()
+					out_fixed.free()
+					out_guided.free()
+					out_fe.free()
+					cov.free()
+					idx_seen.free()
+				}
+			}
+		}
+		p.stop(.drain) or {
+			unsafe { err.free() }
+			assert false
+		}
+		st := p.stats()
+		assert st.completed + st.failed == st.submitted
+		assert st.discarded == 0
+		p.destroy()
+	}
+}

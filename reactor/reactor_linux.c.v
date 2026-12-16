@@ -1,5 +1,6 @@
 module reactor
 
+import sync.stdatomic
 import time
 
 #include <sys/epoll.h>
@@ -22,23 +23,25 @@ mut:
 	data   C.epoll_data_t
 }
 
-fn C.epoll_create1(flags int) int
-fn C.epoll_ctl(epfd int, op int, fd int, event &C.epoll_event) int
-fn C.epoll_wait(epfd int, events &C.epoll_event, maxevents int, timeout int) int
-fn C.eventfd(initval u32, flags int) int
-fn C.read(fd int, buf voidptr, count uint) int
-fn C.write(fd int, buf voidptr, count uint) int
-fn C.close(fd int) int
+fn C.epoll_create1(flags i32) i32
+fn C.epoll_ctl(epfd i32, op i32, fd i32, event &C.epoll_event) i32
+fn C.epoll_wait(epfd i32, events &C.epoll_event, maxevents i32, timeout i32) i32
+fn C.eventfd(initval u32, flags i32) i32
+fn C.read(fd i32, buf voidptr, count uint) int
+fn C.write(fd i32, buf voidptr, count uint) int
+fn C.close(fd i32) i32
 
 const wake_cookie = u64(0xffff_ffff) << 32
 const max_epoll_batch = 64
 
 struct PlatformBackend {
 mut:
-	epfd       int            = -1
-	evfd       int            = -1
-	events_buf &C.epoll_event = unsafe { nil }
-	events_cap int
+	epfd          int            = -1
+	evfd          int            = -1
+	events_buf    &C.epoll_event = unsafe { nil }
+	events_cap    int
+	wake_notified u64
+	wake_syscalls u64
 }
 
 fn platform_capabilities() BackendCapabilities {
@@ -51,44 +54,46 @@ fn platform_capabilities() BackendCapabilities {
 }
 
 fn platform_init(mut pb PlatformBackend) int {
-	ep := C.epoll_create1(C.EPOLL_CLOEXEC)
+	ep := int(C.epoll_create1(i32(C.EPOLL_CLOEXEC)))
 	if ep < 0 {
 		return -1
 	}
-	ev := C.eventfd(0, C.EFD_NONBLOCK | C.EFD_CLOEXEC)
+	ev := int(C.eventfd(0, i32(C.EFD_NONBLOCK | C.EFD_CLOEXEC)))
 	if ev < 0 {
-		C.close(ep)
+		C.close(i32(ep))
 		return -1
 	}
 	mut e := C.epoll_event{
 		events: u32(C.EPOLLIN)
 	}
 	e.data.u64 = wake_cookie
-	if C.epoll_ctl(ep, C.EPOLL_CTL_ADD, ev, &e) < 0 {
-		C.close(ev)
-		C.close(ep)
+	if C.epoll_ctl(i32(ep), i32(C.EPOLL_CTL_ADD), i32(ev), &e) < 0 {
+		C.close(i32(ev))
+		C.close(i32(ep))
 		return -1
 	}
 	buf := unsafe { &C.epoll_event(malloc_noscan(max_epoll_batch * int(sizeof(C.epoll_event)))) }
 	if buf == unsafe { nil } {
-		C.close(ev)
-		C.close(ep)
+		C.close(i32(ev))
+		C.close(i32(ep))
 		return -1
 	}
 	pb.epfd = ep
 	pb.evfd = ev
 	pb.events_buf = buf
 	pb.events_cap = max_epoll_batch
+	stdatomic.store_u64(&pb.wake_notified, 0)
+	stdatomic.store_u64(&pb.wake_syscalls, 0)
 	return 0
 }
 
 fn platform_destroy(mut pb PlatformBackend) {
 	if pb.evfd >= 0 {
-		C.close(pb.evfd)
+		C.close(i32(pb.evfd))
 		pb.evfd = -1
 	}
 	if pb.epfd >= 0 {
-		C.close(pb.epfd)
+		C.close(i32(pb.epfd))
 		pb.epfd = -1
 	}
 	if pb.events_buf != unsafe { nil } {
@@ -114,7 +119,7 @@ fn platform_register_fd(mut pb PlatformBackend, fd int, interest Interest, cooki
 		events: interest_to_epoll_mask(interest)
 	}
 	e.data.u64 = cookie
-	return C.epoll_ctl(pb.epfd, C.EPOLL_CTL_ADD, fd, &e)
+	return int(C.epoll_ctl(i32(pb.epfd), i32(C.EPOLL_CTL_ADD), i32(fd), &e))
 }
 
 fn platform_modify_fd(mut pb PlatformBackend, fd int, interest Interest, cookie u64) int {
@@ -122,11 +127,11 @@ fn platform_modify_fd(mut pb PlatformBackend, fd int, interest Interest, cookie 
 		events: interest_to_epoll_mask(interest)
 	}
 	e.data.u64 = cookie
-	return C.epoll_ctl(pb.epfd, C.EPOLL_CTL_MOD, fd, &e)
+	return int(C.epoll_ctl(i32(pb.epfd), i32(C.EPOLL_CTL_MOD), i32(fd), &e))
 }
 
 fn platform_deregister_fd(mut pb PlatformBackend, fd int) int {
-	if C.epoll_ctl(pb.epfd, C.EPOLL_CTL_DEL, fd, unsafe { nil }) < 0 {
+	if C.epoll_ctl(i32(pb.epfd), i32(C.EPOLL_CTL_DEL), i32(fd), unsafe { nil }) < 0 {
 		err_no := C.errno
 		if err_no == C.ENOENT || err_no == C.EBADF {
 			return 0
@@ -136,14 +141,19 @@ fn platform_deregister_fd(mut pb PlatformBackend, fd int) int {
 	return 0
 }
 
-fn platform_wake(mut pb PlatformBackend) int {
+fn platform_is_wake_notified(pb &PlatformBackend) bool {
+	return stdatomic.load_u64(&pb.wake_notified) == 1
+}
+
+fn platform_write_evfd(mut pb PlatformBackend) int {
 	if pb.evfd < 0 {
 		return -1
 	}
 	mut val := u64(1)
 	for {
-		n := C.write(pb.evfd, &val, uint(sizeof(u64)))
+		n := C.write(i32(pb.evfd), &val, uint(sizeof(u64)))
 		if n == int(sizeof(u64)) {
+			stdatomic.add_u64(&pb.wake_syscalls, 1)
 			return 0
 		}
 		err_no := C.errno
@@ -158,13 +168,45 @@ fn platform_wake(mut pb PlatformBackend) int {
 	return 0
 }
 
-fn platform_drain_wake(pb &PlatformBackend) {
+// Must be called while holding st.wake_mtx.
+// Publishes wake_notified = 1 only AFTER the kernel eventfd token is committed,
+// so wake_notified == 1 strictly implies a live readable token in evfd.
+fn platform_wake(mut pb PlatformBackend) int {
 	if pb.evfd < 0 {
+		return -1
+	}
+	if stdatomic.load_u64(&pb.wake_notified) == 1 {
+		return 0
+	}
+	rc := platform_write_evfd(mut pb)
+	if rc < 0 {
+		return rc
+	}
+	stdatomic.store_u64(&pb.wake_notified, 1)
+	return 0
+}
+
+// Must be called while holding st.wake_mtx.
+fn platform_wake_force(mut pb PlatformBackend) int {
+	if pb.evfd < 0 {
+		return -1
+	}
+	rc := platform_write_evfd(mut pb)
+	if rc == 0 {
+		stdatomic.store_u64(&pb.wake_notified, 1)
+	}
+	return rc
+}
+
+// Must be called while holding st.wake_mtx.
+fn platform_drain_wake(mut pb PlatformBackend) {
+	if pb.evfd < 0 {
+		stdatomic.store_u64(&pb.wake_notified, 0)
 		return
 	}
 	mut val := u64(0)
 	for {
-		n := C.read(pb.evfd, &val, uint(sizeof(u64)))
+		n := C.read(i32(pb.evfd), &val, uint(sizeof(u64)))
 		if n <= 0 {
 			err_no := C.errno
 			if err_no == C.EINTR {
@@ -173,6 +215,7 @@ fn platform_drain_wake(pb &PlatformBackend) {
 			break
 		}
 	}
+	stdatomic.store_u64(&pb.wake_notified, 0)
 }
 
 struct RawPollEvent {
@@ -192,7 +235,7 @@ fn platform_epoll_wait(mut pb PlatformBackend, timeout_ms int, max_events int) i
 	mut rem_ms := timeout_ms
 	start_ns := if timeout_ms > 0 { time.sys_mono_now() } else { i64(0) }
 	for {
-		n := C.epoll_wait(pb.epfd, pb.events_buf, n_req, rem_ms)
+		n := int(C.epoll_wait(i32(pb.epfd), pb.events_buf, i32(n_req), i32(rem_ms)))
 		if n >= 0 {
 			return n
 		}

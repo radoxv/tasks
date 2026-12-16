@@ -1510,3 +1510,344 @@ fn test_mailbox_receive_blocking_and_canceled() {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_drr_dispatcher_validation_lifecycle_and_handles() {
+	// Zero-value uninitialized dispatcher fails closed
+	mut zero := unsafe { &DrrDispatcher[int](voidptr(vcalloc(int(sizeof(DrrDispatcher[int]))))) }
+	assert !isnil(zero)
+	assert zero.is_closed()
+	if _ := zero.add_queue(DrrQueueConfig{
+		class_id:    1
+		capacity:    2
+		quantum:     10
+		max_cost:    10
+		max_deficit: 100
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	if _, _ := zero.try_dispatch() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	zero.close()
+	zero.destroy()
+	unsafe { free(voidptr(zero)) }
+
+	// Invalid DrrConfig rejected
+	if mut d_bad := new_drr_dispatcher[int](DrrConfig{ max_queues: 0 }) {
+		d_bad.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	mut d := unsafe { &DrrDispatcher[int](voidptr(vcalloc(int(sizeof(DrrDispatcher[int]))))) }
+	assert !isnil(d)
+	unsafe {
+		*d = new_drr_dispatcher[int](DrrConfig{ max_queues: 2 }) or {
+			err.free()
+			free(voidptr(d))
+			assert false
+			return
+		}
+	}
+
+	// Invalid DrrQueueConfig cases rejected atomically
+	if _ := d.add_queue(DrrQueueConfig{
+		class_id:    1
+		capacity:    0
+		quantum:     10
+		max_cost:    10
+		max_deficit: 100
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := d.add_queue(DrrQueueConfig{
+		class_id:    1
+		capacity:    2
+		quantum:     0
+		max_cost:    10
+		max_deficit: 100
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := d.add_queue(DrrQueueConfig{
+		class_id:    1
+		capacity:    2
+		quantum:     10
+		max_cost:    50
+		max_deficit: 40
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	mut h1 := &DrrQueueHandle{}
+	unsafe {
+		*h1 = d.add_queue(DrrQueueConfig{
+			class_id:    101
+			capacity:    2
+			quantum:     10
+			max_cost:    20
+			max_deficit: 100
+		}) or {
+			err.free()
+			free(h1)
+			d.destroy()
+			free(voidptr(d))
+			assert false
+			return
+		}
+	}
+	assert h1.is_valid() && h1.class_id() == 101 && h1.equals(*h1)
+
+	h2 := d.add_queue(DrrQueueConfig{
+		class_id:    202
+		capacity:    2
+		quantum:     10
+		max_cost:    20
+		max_deficit: 100
+	}) or {
+		unsafe {
+			err.free()
+			free(h1)
+		}
+		assert false
+		return
+	}
+	// Exceed max_queues -> err_limit_exceeded
+	if _ := d.add_queue(DrrQueueConfig{
+		class_id:    303
+		capacity:    2
+		quantum:     10
+		max_cost:    20
+		max_deficit: 100
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// cost == 0 -> err_invalid_input; cost > max_cost -> err_limit_exceeded
+	if _ := d.try_enqueue(*h1, 1, 0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if _ := d.try_enqueue(*h1, 1, 21) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// Full queue returns false without mutating queued messages
+	assert d.try_enqueue(*h1, 11, 5) or { false }
+	assert d.try_enqueue(*h1, 12, 5) or { false }
+	assert !(d.try_enqueue(*h1, 13, 5) or { true })
+	assert d.stats().rejected_full == 1
+
+	// Cross-dispatcher handle rejected with err_system_mismatch
+	mut d_other := unsafe { &DrrDispatcher[int](voidptr(vcalloc(int(sizeof(DrrDispatcher[int]))))) }
+	assert !isnil(d_other)
+	unsafe {
+		*d_other = new_drr_dispatcher[int](DrrConfig{ max_queues: 1 }) or {
+			err.free()
+			free(voidptr(d_other))
+			free(h1)
+			d.destroy()
+			free(voidptr(d))
+			assert false
+			return
+		}
+	}
+	if _ := d_other.try_enqueue(*h1, 1, 5) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_system_mismatch
+		errors.destroy_error(err)
+	}
+	d_other.destroy()
+	unsafe { free(voidptr(d_other)) }
+
+	// Empty dispatch_into buffer rejected with err_invalid_input
+	mut empty_out := []DrrDelivery[int]{}
+	if _ := d.dispatch_into(mut empty_out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	// remove_queue retires generation, counts dropped items, and rejects stale handle with err_stale_ref
+	old_h1 := *h1
+	d.remove_queue(mut *h1) or {
+		unsafe { err.free() }
+		assert false
+	}
+	assert !h1.is_valid()
+	assert d.stats().dropped == 2
+	unsafe { free(h1) }
+	if _ := d.try_enqueue(old_h1, 99, 5) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_stale_ref
+		errors.destroy_error(err)
+	}
+
+	// close() rejects new enqueues while still draining already-queued items
+	assert d.try_enqueue(h2, 77, 10) or { false }
+	d.close()
+	assert d.is_closed()
+	if _ := d.try_enqueue(h2, 88, 10) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_closed
+		errors.destroy_error(err)
+	}
+	deliv, got := d.try_dispatch() or {
+		unsafe { err.free() }
+		assert false
+		DrrDelivery[int]{}, false
+	}
+	assert got && deliv.class_id == 202 && deliv.msg == 77 && deliv.cost == 10
+	_, got2 := d.try_dispatch() or {
+		unsafe { err.free() }
+		assert false
+		DrrDelivery[int]{}, false
+	}
+	assert !got2
+	d.destroy()
+	unsafe { free(voidptr(d)) }
+}
+
+fn test_drr_dispatcher_large_cost_fast_forward_and_idle_reset() {
+	mut d := unsafe { &DrrDispatcher[int](voidptr(vcalloc(int(sizeof(DrrDispatcher[int]))))) }
+	assert !isnil(d)
+	unsafe {
+		*d = new_drr_dispatcher[int](DrrConfig{ max_queues: 2 }) or {
+			err.free()
+			free(voidptr(d))
+			assert false
+			return
+		}
+	}
+	// quantum=1 with cost=1_000_000 exercises O(active) multi-round fast-forward without looping 1M times.
+	hq := d.add_queue(DrrQueueConfig{
+		class_id:    1
+		capacity:    4
+		quantum:     1
+		max_cost:    1_000_000
+		max_deficit: 2_000_000
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	// Near-max_u64 deficit ceiling exercises overflow-free saturating arithmetic.
+	hu := d.add_queue(DrrQueueConfig{
+		class_id:    2
+		capacity:    4
+		quantum:     max_u64 / 2
+		max_cost:    max_u64 - 1
+		max_deficit: max_u64
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	assert d.try_enqueue(hq, 42, 1_000_000) or { false }
+	deliv, ok := d.try_dispatch() or {
+		unsafe { err.free() }
+		assert false
+		DrrDelivery[int]{}, false
+	}
+	assert ok && deliv.class_id == 1 && deliv.msg == 42 && deliv.cost == 1_000_000
+	qs_empty := d.queue_stats(hq) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	// Idle-queue deficit reset invariant
+	assert qs_empty.queued == 0 && qs_empty.deficit == 0 && !qs_empty.active
+
+	assert d.try_enqueue(hu, 99, max_u64 - 1) or { false }
+	deliv2, ok2 := d.try_dispatch() or {
+		unsafe { err.free() }
+		assert false
+		DrrDelivery[int]{}, false
+	}
+	assert ok2 && deliv2.class_id == 2 && deliv2.msg == 99 && deliv2.cost == max_u64 - 1
+
+	// Exact max_u64 cost with quantum=1 exercises the sentinel min_extra == max_u64 branch in O(1).
+	h_max := d.add_queue(DrrQueueConfig{
+		class_id:    3
+		capacity:    2
+		quantum:     1
+		max_cost:    max_u64
+		max_deficit: max_u64
+	}) or {
+		// max_queues is 2 so test in a dedicated dispatcher below
+		errors.destroy_error(err)
+		DrrQueueHandle{}
+	}
+	_ = h_max
+	d.destroy()
+	unsafe { free(voidptr(d)) }
+
+	mut d_max := unsafe { &DrrDispatcher[int](voidptr(vcalloc(int(sizeof(DrrDispatcher[int]))))) }
+	assert !isnil(d_max)
+	unsafe {
+		*d_max = new_drr_dispatcher[int](DrrConfig{ max_queues: 2 }) or {
+			err.free()
+			free(voidptr(d_max))
+			assert false
+			return
+		}
+	}
+	hm := d_max.add_queue(DrrQueueConfig{
+		class_id:    1
+		capacity:    2
+		quantum:     1
+		max_cost:    max_u64
+		max_deficit: max_u64
+	}) or {
+		unsafe {
+			err.free()
+			d_max.destroy()
+			free(voidptr(d_max))
+		}
+		assert false
+		return
+	}
+	assert d_max.try_enqueue(hm, 7, max_u64) or { false }
+	dm, okm := d_max.try_dispatch() or {
+		unsafe { err.free() }
+		assert false
+		DrrDelivery[int]{}, false
+	}
+	assert okm && dm.msg == 7 && dm.cost == max_u64
+	d_max.destroy()
+	unsafe { free(voidptr(d_max)) }
+}

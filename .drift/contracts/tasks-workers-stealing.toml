@@ -115,6 +115,41 @@ then.ok = false
 then.error_code = "91002"
 then.category = "unavailable"
 
+[cases.deque-steal-batch-into-fifo-half-bound]
+at = ["unit"]
+writes = []
+when.operation = "deque_steal_batch"
+when.int_limit = 16
+when.int_arg = 8
+when.samples = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+then.ok = true
+then.error_code = ""
+then.int_output = 5
+then.int_secondary = 5
+then.items = [10, 20, 30, 40, 50]
+
+[cases.deque-steal-batch-into-invalid-batch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "deque_steal_batch_invalid"
+when.int_limit = 8
+when.int_arg = 0
+then.ok = false
+then.error_code = "30201"
+then.category = "invalid_input"
+
+[cases.scheduler-small-batch-fanout-exact-once-per-id]
+at = ["unit"]
+writes = []
+when.operation = "scheduler_batch_fanout"
+when.int_limit = 4
+when.int_input = 64
+then.ok = true
+then.error_code = ""
+then.int_output = 64
+then.int_secondary = 65
+then.bool_output = true
+
 [approval]
 behavior_ref = "dr2b:a548e902267b"
 assurance_ref = "dr2a:0c114c583fae"

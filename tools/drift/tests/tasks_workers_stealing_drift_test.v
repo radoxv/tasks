@@ -63,6 +63,34 @@ mut:
 	sum &u64 = unsafe { nil }
 }
 
+struct DriftFanoutLeaf {
+	id int
+mut:
+	seen &u64 = unsafe { nil }
+}
+
+fn steal_drift_leaf(mut _ stealing.WorkerLocal, mut _ bctx.Context, ud voidptr) ! {
+	leaf := unsafe { &DriftFanoutLeaf(ud) }
+	unsafe {
+		stdatomic.add_u64(&leaf.seen[leaf.id], 1)
+	}
+}
+
+struct DriftFanoutRoot {
+	n int
+mut:
+	jg     &stealing.JoinGroup = unsafe { nil }
+	leaves &DriftFanoutLeaf    = unsafe { nil }
+}
+
+fn steal_drift_root(mut local stealing.WorkerLocal, mut ctx bctx.Context, ud voidptr) ! {
+	mut r := unsafe { &DriftFanoutRoot(ud) }
+	for i := 0; i < r.n; i++ {
+		r.jg.fork_local(mut local, steal_drift_leaf, unsafe { voidptr(&r.leaves[i]) })!
+	}
+	r.jg.wait(mut ctx)!
+}
+
 fn steal_add_val(mut local stealing.WorkerLocal, mut ctx bctx.Context, user_data voidptr) ! {
 	_ = local
 	_ = ctx
@@ -396,6 +424,134 @@ fn run_stealing_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			sched.stop(.drain)!
 		}
+		'deque_steal_batch' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			max_batch := int(ctx.when_int(case_id, 'int_arg')!)
+			samples := decode_stealing_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { samples.free() }
+			}
+			mut dq := stealing.new_work_deque[int](stealing.WorkDequeConfig{
+				capacity:     limit
+				max_stealers: 1
+			})!
+			defer {
+				dq.destroy()
+			}
+			mut st := dq.clone_stealer()!
+			defer {
+				st.destroy()
+			}
+			for s in samples {
+				_ = dq.try_push_bottom(s)!
+			}
+			mut buf := []int{len: max_batch, cap: max_batch}
+			defer {
+				unsafe { buf.free() }
+			}
+			n := st.steal_batch_into(mut buf, max_batch)!
+			int_out = i64(n)
+			int_sec = i64(dq.len())
+			items_out = []json2.Any{cap: n}
+			for i := 0; i < n; i++ {
+				items_out << json2.Any(i64(buf[i]))
+			}
+		}
+		'deque_steal_batch_invalid' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			max_batch := int(ctx.when_int(case_id, 'int_arg')!)
+			mut dq := stealing.new_work_deque[int](stealing.WorkDequeConfig{
+				capacity:     limit
+				max_stealers: 1
+			})!
+			defer {
+				dq.destroy()
+			}
+			mut st := dq.clone_stealer()!
+			defer {
+				st.destroy()
+			}
+			mut buf := []int{len: 4, cap: 4}
+			defer {
+				unsafe { buf.free() }
+			}
+			if _ := st.steal_batch_into(mut buf, max_batch) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'scheduler_batch_fanout' {
+			limit := int(ctx.when_int(case_id, 'int_limit')!)
+			n_tasks := int(ctx.when_int(case_id, 'int_input')!)
+			mut sched := stealing.new_scheduler(stealing.SchedulerConfig{
+				worker_count:          limit
+				deque_capacity:        128
+				global_queue_capacity: 128
+				max_callbacks:         8
+				max_children:          8
+			})!
+			defer {
+				sched.destroy()
+			}
+			sched.start()!
+			mut seen := []u64{len: n_tasks, cap: n_tasks}
+			mut leaves := []DriftFanoutLeaf{len: n_tasks, cap: n_tasks}
+			defer {
+				unsafe {
+					seen.free()
+					leaves.free()
+				}
+			}
+			for i := 0; i < n_tasks; i++ {
+				leaves[i] = DriftFanoutLeaf{
+					id:   i
+					seen: unsafe { &u64(seen.data) }
+				}
+			}
+			mut jg := sched.new_join_group(mut bg, stealing.JoinGroupConfig{
+				max_tasks:     n_tasks
+				error_policy:  .fail_fast
+				max_callbacks: 8
+				max_children:  8
+			})!
+			defer {
+				jg.destroy()
+			}
+			mut outer := sched.new_join_group(mut bg, stealing.JoinGroupConfig{
+				max_tasks:     2
+				error_policy:  .fail_fast
+				max_callbacks: 8
+				max_children:  8
+			})!
+			defer {
+				outer.destroy()
+			}
+			mut root := DriftFanoutRoot{
+				n:      n_tasks
+				jg:     &jg
+				leaves: unsafe { &DriftFanoutLeaf(leaves.data) }
+			}
+			outer.fork(steal_drift_root, voidptr(&root))!
+			outer.wait(mut bg)!
+			sched.stop(.drain)!
+			mut exact_cnt := 0
+			mut all_once := true
+			for i := 0; i < n_tasks; i++ {
+				if seen[i] == 1 {
+					exact_cnt++
+				} else {
+					all_once = false
+				}
+			}
+			st := sched.stats()
+			int_out = i64(exact_cnt)
+			int_sec = i64(st.executed)
+			bool_out = all_once && st.failed == 0 && st.discarded == 0
+				&& st.steals + st.local_pops + st.global_pops == st.executed + st.failed + st.discarded
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -440,6 +596,9 @@ fn test_tasks_workers_stealing_contract() ! {
 		'scheduler-submit-after-stop-rejected',
 		'join-group-fork-and-wait-complete',
 		'join-group-fail-fast-propagates-foreign-error',
+		'deque-steal-batch-into-fifo-half-bound',
+		'deque-steal-batch-into-invalid-batch-rejected',
+		'scheduler-small-batch-fanout-exact-once-per-id',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'tasks-workers-stealing'

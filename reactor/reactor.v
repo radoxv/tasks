@@ -207,6 +207,8 @@ mut:
 	ref_count         u64
 	in_flight_wakes   u64
 	user_wake_pending u64
+	wake_seq          u64
+	wake_closed_flag  u64
 	id                u64
 	clock             bctx.MonotonicClockRef
 	poll_step         time.Duration
@@ -524,13 +526,12 @@ pub fn (mut r Reactor) after(delay_ns u64, token u64) !TimerHandle {
 	}
 	due_ns := now_ns + delay_ns
 	st.mtx.lock()
-	defer {
-		st.mtx.unlock()
-	}
 	if st.closed {
+		st.mtx.unlock()
 		return errors.new_literal(err_closed, .closed, 'reactor is closed')
 	}
 	if st.next_timer_seq == max_u64 {
+		st.mtx.unlock()
 		return errors.new_literal(err_overflow, .invalid_input, 'timer sequence overflow')
 	}
 	mut has_earlier := false
@@ -549,10 +550,18 @@ pub fn (mut r Reactor) after(delay_ns u64, token u64) !TimerHandle {
 		due_ns: due_ns
 		seq:    seq
 		token:  token
-	}) or { return map_slot_error(err) }
+	}) or {
+		st.mtx.unlock()
+		return map_slot_error(err)
+	}
 	st.next_timer_seq++
-	st.timer_slot_gen.set(int(h.index()), h.generation())!
-	if st.waiting && (!has_earlier || due_ns < earliest_due) {
+	st.timer_slot_gen.set(int(h.index()), h.generation()) or {
+		st.mtx.unlock()
+		return err
+	}
+	should_wake := st.waiting && (!has_earlier || due_ns < earliest_due)
+	st.mtx.unlock()
+	if should_wake {
 		wake_state(st, false) or { unsafe { err.free() } }
 	}
 	return TimerHandle{
@@ -610,22 +619,27 @@ pub fn (mut r Reactor) try_submit(op CompletionOp) !CompletionHandle {
 		return errors.new_literal(err_invalid_input, .invalid_input, 'invalid completion op')
 	}
 	st.mtx.lock()
-	defer {
-		st.mtx.unlock()
-	}
 	if st.closed {
+		st.mtx.unlock()
 		return errors.new_literal(err_closed, .closed, 'reactor is closed')
 	}
 	if st.next_comp_id == max_u64 {
+		st.mtx.unlock()
 		return errors.new_literal(err_overflow, .invalid_input, 'completion id overflow')
 	}
 	cid := st.next_comp_id
 	h := st.comps.insert(CompletionEntry{
 		id: cid
 		op: op
-	}) or { return map_slot_error(err) }
+	}) or {
+		st.mtx.unlock()
+		return map_slot_error(err)
+	}
 	st.next_comp_id++
-	st.comp_slot_gen.set(int(h.index()), h.generation())!
+	st.comp_slot_gen.set(int(h.index()), h.generation()) or {
+		st.mtx.unlock()
+		return err
+	}
 	st.comps.replace(h, CompletionEntry{
 		id:     cid
 		slot_h: h
@@ -635,12 +649,18 @@ pub fn (mut r Reactor) try_submit(op CompletionOp) !CompletionHandle {
 		} else {
 			errors.destroy_error(err)
 		}
+		st.mtx.unlock()
 		return map_slot_error(err)
 	}
 	tail := (st.comp_q_head + st.comp_q_len) % st.max_comps
-	st.comp_queue.set(tail, h)!
+	st.comp_queue.set(tail, h) or {
+		st.mtx.unlock()
+		return err
+	}
 	st.comp_q_len++
-	if st.waiting {
+	should_wake := st.waiting
+	st.mtx.unlock()
+	if should_wake {
 		wake_state(st, false) or { unsafe { err.free() } }
 	}
 	return CompletionHandle{
@@ -725,6 +745,38 @@ fn wake_state(st_ptr &ReactorState, is_user bool) ! {
 	defer {
 		stdatomic.sub_u64(&st.in_flight_wakes, 1)
 	}
+	if stdatomic.load_u64(&st.wake_closed_flag) == 1 {
+		return errors.new_literal(err_closed, .closed, 'reactor is closed')
+	}
+	// Lock-free coalesced fast path when a backend wake token is already committed.
+	if platform_is_wake_notified(&st.backend) {
+		if stdatomic.load_u64(&st.wake_closed_flag) == 1 {
+			return errors.new_literal(err_closed, .closed, 'reactor is closed')
+		}
+		if is_user {
+			stdatomic.store_u64(&st.user_wake_pending, 1)
+		}
+		// seq_cst RMW orders logical work publication before re-checking wake_notified (Dekker).
+		stdatomic.add_u64(&st.wake_seq, 1)
+		if platform_is_wake_notified(&st.backend) {
+			return
+		}
+		// Rare re-arm transition between check and wake_seq++: complete backend wake under wake_mtx.
+		// Logical work was already linearized as accepted before close(), so if close() raced in,
+		// close() already forced an OS wake and we return ok without reporting a false rejection.
+		st.wake_mtx.lock()
+		defer {
+			st.wake_mtx.unlock()
+		}
+		if st.wake_closed {
+			return
+		}
+		if platform_wake(mut st.backend) < 0 {
+			return errors.new_literal(err_os_failure, .internal, 'reactor wake failed')
+		}
+		return
+	}
+	// Slow path: serialize acceptance with close() under wake_mtx before publishing user_wake_pending.
 	st.wake_mtx.lock()
 	defer {
 		st.wake_mtx.unlock()
@@ -735,12 +787,17 @@ fn wake_state(st_ptr &ReactorState, is_user bool) ! {
 	if is_user {
 		stdatomic.store_u64(&st.user_wake_pending, 1)
 	}
+	stdatomic.add_u64(&st.wake_seq, 1)
 	if platform_wake(mut st.backend) < 0 {
+		if is_user {
+			stdatomic.store_u64(&st.user_wake_pending, 0)
+		}
 		return errors.new_literal(err_os_failure, .internal, 'reactor wake failed')
 	}
 }
 
 // wake sends a coalesced cross-thread wakeup to the active or next wait_into call.
+// Concurrent callers that may race with Reactor.destroy() must hold an independent clone_handle().
 pub fn (r &Reactor) wake() ! {
 	st := r.check_state()!
 	wake_state(st, true)!
@@ -806,6 +863,9 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 
 	mut written := 0
 	for {
+		// Snapshot wake_seq before inspecting pending logical work (Dekker C0).
+		seq0 := stdatomic.load_u64(&st.wake_seq)
+
 		// 1. Dequeue pending completions under lock, execute outside lock.
 		mut popped_comps := 0
 		st.mtx.lock()
@@ -909,12 +969,35 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 		}
 		st.mtx.unlock()
 
-		// 3. Compute poll timeout and poll OS / portable backend.
+		// 2.5. Deliver a pending coalesced user wake before polling.
+		if written < out.len && stdatomic.compare_and_swap_u64(&st.user_wake_pending, 1, 0) {
+			out[written] = Event{
+				kind: .wake
+			}
+			written++
+		}
+
+		// 3. Re-arm backend wake token and re-check all logical work before blocking poll (Dekker C2+C3).
 		mut timeout_ms := 0
 		if written == 0 {
+			if platform_is_wake_notified(&st.backend) {
+				st.wake_mtx.lock()
+				platform_drain_wake(mut st.backend)
+				st.wake_mtx.unlock()
+			}
 			cause := ctx.cause_code()
 			if cause != 0 {
 				return map_ctx_cause(cause)
+			}
+			if stdatomic.load_u64(&st.wake_seq) != seq0
+				|| stdatomic.load_u64(&st.user_wake_pending) == 1 {
+				continue
+			}
+			st.mtx.lock()
+			has_pending_now := st.closed || st.comp_q_len > 0
+			st.mtx.unlock()
+			if has_pending_now {
+				continue
 			}
 			mut wait_ns := i64(st.poll_step)
 			if rem := ctx.remaining() {
@@ -941,12 +1024,23 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 			return errors.new_literal(err_os_failure, .internal, 'reactor poll failed')
 		}
 		if n_ev > 0 {
+			mut saw_wake := false
+			for i := 0; i < n_ev; i++ {
+				if platform_event_at(&st.backend, i).is_wake {
+					saw_wake = true
+					break
+				}
+			}
+			if saw_wake {
+				st.wake_mtx.lock()
+				platform_drain_wake(mut st.backend)
+				st.wake_mtx.unlock()
+			}
 			mut wake_emitted := false
 			st.mtx.lock()
 			for i := 0; i < n_ev && written < out.len; i++ {
 				raw := platform_event_at(&st.backend, i)
 				if raw.is_wake {
-					platform_drain_wake(&st.backend)
 					if !wake_emitted
 						&& stdatomic.compare_and_swap_u64(&st.user_wake_pending, 1, 0) {
 						out[written] = Event{
@@ -1014,9 +1108,11 @@ pub fn (mut r Reactor) close() {
 	if already {
 		return
 	}
+	stdatomic.add_u64(&st.wake_seq, 1)
 	st.wake_mtx.lock()
 	if !st.wake_closed {
-		_ = platform_wake(mut st.backend)
+		stdatomic.store_u64(&st.wake_closed_flag, 1)
+		_ = platform_wake_force(mut st.backend)
 		st.wake_closed = true
 	}
 	st.wake_mtx.unlock()
@@ -1042,9 +1138,11 @@ pub fn (mut r Reactor) destroy() {
 	if !should_free {
 		return
 	}
+	stdatomic.add_u64(&st.wake_seq, 1)
 	st.wake_mtx.lock()
 	if !st.wake_closed {
-		_ = platform_wake(mut st.backend)
+		stdatomic.store_u64(&st.wake_closed_flag, 1)
+		_ = platform_wake_force(mut st.backend)
 		st.wake_closed = true
 	}
 	st.wake_mtx.unlock()

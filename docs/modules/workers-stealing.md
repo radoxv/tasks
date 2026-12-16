@@ -57,9 +57,11 @@ pub:
 - `(mut d WorkDeque[T]) try_push_bottom(value T) !bool` (owner-only non-blocking LIFO push; `false` when full)
 - `(mut d WorkDeque[T]) pop_bottom() ?T` (owner-only LIFO pop)
 - `(mut d WorkDeque[T]) steal() ?T` (thread-safe FIFO steal)
+- `(mut d WorkDeque[T]) steal_batch_into(mut out []T, max_batch int) !int` (thread-safe FIFO small-batch steal up to `min(out.len, max_batch, max(1, avail / 2))`)
 - `(d &WorkDeque[T]) len() int` / `(d &WorkDeque[T]) cap() int`
 - `(mut d WorkDeque[T]) destroy()`
 - `(mut s WorkStealer[T]) steal() ?T`
+- `(mut s WorkStealer[T]) steal_batch_into(mut out []T, max_batch int) !int`
 - `(s &WorkStealer[T]) len() int` / `(s &WorkStealer[T]) cap() int`
 - `(mut s WorkStealer[T]) destroy()`
 
@@ -137,3 +139,12 @@ pub:
    deadline, and cancellation/deadline cause, consuming one slot of `parent`'s
    `max_children` quota (not `max_callbacks`), and mapping limit exhaustion to
    `err_context_callbacks_full` (`30214`).
+5. **Small-batch stealing & quiescent conservation:** `steal_batch_into`
+   performs up to `min(out.len, max_batch, max(1, avail / 2))` individually
+   linearizable FIFO Chase-Lev steals (concurrent thieves may interleave without
+   drops or duplicates). `Scheduler` steals small batches (`max_batch = 4`) into
+   the thief's visible local `WorkDeque` so stolen work remains stealable by
+   peers, cancellation stops batching immediately, every task ID executes at
+   most once, `new_join_group` fails closed with `err_limit_exceeded` beyond
+   the 64-level nesting stack cap, and at quiescence after `stop()`, `steals +
+   local_pops + global_pops == executed + failed + discarded`.

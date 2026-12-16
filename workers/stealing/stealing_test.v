@@ -1569,3 +1569,214 @@ fn test_join_group_concurrent_sibling_and_nested_tsan() {
 	st := s.stats()
 	assert st.steals + st.local_pops + st.global_pops == st.executed + st.failed + st.discarded
 }
+
+fn test_work_deque_and_stealer_steal_batch_into() {
+	// Zero-value handles fail closed
+	mut zero_dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	mut zero_st := unsafe { &WorkStealer[int](voidptr(vcalloc(int(sizeof(WorkStealer[int]))))) }
+	assert !isnil(zero_dq) && !isnil(zero_st)
+	mut buf := []int{len: 8, cap: 8}
+	if _ := zero_dq.steal_batch_into(mut buf, 4) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	if _ := zero_st.steal_batch_into(mut buf, 4) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	unsafe {
+		free(voidptr(zero_dq))
+		free(voidptr(zero_st))
+	}
+
+	mut dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
+	assert !isnil(dq)
+	unsafe {
+		*dq = new_work_deque[int](WorkDequeConfig{
+			capacity:     16
+			max_stealers: 2
+		}) or {
+			errors.destroy_error(err)
+			buf.free()
+			free(voidptr(dq))
+			assert false
+			return
+		}
+	}
+	mut stealer := unsafe { &WorkStealer[int](voidptr(vcalloc(int(sizeof(WorkStealer[int]))))) }
+	assert !isnil(stealer)
+	unsafe {
+		*stealer = dq.clone_stealer() or {
+			errors.destroy_error(err)
+			buf.free()
+			dq.destroy()
+			free(voidptr(dq))
+			free(voidptr(stealer))
+			assert false
+			return
+		}
+	}
+
+	// Non-positive max_batch and empty buffer fail closed
+	if _ := stealer.steal_batch_into(mut buf, 0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	mut empty := []int{}
+	if _ := stealer.steal_batch_into(mut empty, 4) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	// Empty deque steals 0
+	assert (stealer.steal_batch_into(mut buf, 4) or { -1 }) == 0
+
+	// 10 items -> half_available == 5, capped by max_batch=8 -> steals 5 oldest in exact FIFO order
+	for i := 1; i <= 10; i++ {
+		assert dq.try_push_bottom(i * 10) or { false }
+	}
+	n1 := stealer.steal_batch_into(mut buf, 8) or {
+		errors.destroy_error(err)
+		assert false
+		0
+	}
+	assert n1 == 5
+	assert buf[0] == 10 && buf[1] == 20 && buf[2] == 30 && buf[3] == 40 && buf[4] == 50
+	assert dq.len() == 5
+
+	// Next steal with max_batch=2 caps at min(2, 5/2=2) -> steals [60, 70]
+	n2 := dq.steal_batch_into(mut buf, 2) or {
+		errors.destroy_error(err)
+		assert false
+		0
+	}
+	assert n2 == 2 && buf[0] == 60 && buf[1] == 70
+	assert dq.len() == 3
+
+	// Remaining 3 -> steals 1 ([80]), then 1 ([90]), then 1 ([100])
+	assert (stealer.steal_batch_into(mut buf, 4) or { -1 }) == 1 && buf[0] == 80
+	assert (stealer.steal_batch_into(mut buf, 4) or { -1 }) == 1 && buf[0] == 90
+	assert (stealer.steal_batch_into(mut buf, 4) or { -1 }) == 1 && buf[0] == 100
+	assert (stealer.steal_batch_into(mut buf, 4) or { -1 }) == 0
+	stealer.destroy()
+	dq.destroy()
+	unsafe {
+		buf.free()
+		free(voidptr(stealer))
+		free(voidptr(dq))
+	}
+}
+
+struct NestDepthCtx {
+	depth     int
+	max_depth int
+mut:
+	sched       Scheduler
+	reached_max u64
+	overflow_rc int
+}
+
+fn nest_depth_task(mut local WorkerLocal, mut ctx bctx.Context, ud voidptr) ! {
+	mut nd := unsafe { &NestDepthCtx(ud) }
+	if nd.depth >= nd.max_depth {
+		stdatomic.store_u64(&nd.reached_max, 1)
+		// Depth 64 is occupied: creating depth 65 MUST fail closed with err_limit_exceeded.
+		if mut bad_jg := nd.sched.new_join_group(mut ctx, JoinGroupConfig{
+			max_tasks:     1
+			error_policy:  .fail_fast
+			max_callbacks: 2
+			max_children:  2
+		})
+		{
+			bad_jg.destroy()
+		} else {
+			nd.overflow_rc = errors.code_of(err)
+			errors.destroy_error(err)
+		}
+		return
+	}
+	mut child_jg := nd.sched.new_join_group(mut ctx, JoinGroupConfig{
+		max_tasks:     1
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	})!
+	defer {
+		child_jg.destroy()
+	}
+	mut next_nd := NestDepthCtx{
+		depth:     nd.depth + 1
+		max_depth: nd.max_depth
+		sched:     nd.sched
+	}
+	child_jg.fork_local(mut local, nest_depth_task, voidptr(&next_nd))!
+	child_jg.wait(mut ctx)!
+	if stdatomic.load_u64(&next_nd.reached_max) == 1 {
+		stdatomic.store_u64(&nd.reached_max, 1)
+	}
+	if next_nd.overflow_rc != 0 {
+		nd.overflow_rc = next_nd.overflow_rc
+	}
+}
+
+fn test_join_group_nesting_depth_limit_fails_closed() {
+	mut s := new_scheduler(SchedulerConfig{
+		worker_count:          1
+		deque_capacity:        128
+		global_queue_capacity: 128
+		max_callbacks:         8
+		max_children:          8
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		s.destroy()
+	}
+	s.start() or {
+		errors.destroy_error(err)
+		assert false
+	}
+	mut bg := bctx.background()
+	mut root_jg := s.new_join_group(mut bg, JoinGroupConfig{
+		max_tasks:     1
+		error_policy:  .fail_fast
+		max_callbacks: 4
+		max_children:  4
+	}) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		root_jg.destroy()
+	}
+	mut nd := NestDepthCtx{
+		depth:     1
+		max_depth: max_worker_group_depth
+		sched:     s
+	}
+	root_jg.fork(nest_depth_task, voidptr(&nd)) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	root_jg.wait(mut bg) or {
+		errors.destroy_error(err)
+		assert false
+	}
+	assert stdatomic.load_u64(&nd.reached_max) == 1
+	assert nd.overflow_rc == err_limit_exceeded
+	s.stop(.drain) or {
+		errors.destroy_error(err)
+		assert false
+	}
+}

@@ -4,6 +4,14 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.3.0
+
+- `tasks.workers`: add opt-in Guided Self-Scheduling (`GuidedOptions`, `compute_guided_chunk_size`, `Pool.for_each_guided`, and `map_into_guided[I, O]`) using a lock-free atomic iteration cursor that shrinks chunk sizes proportionally to remaining iterations (`min(remaining, max(min_chunk, ceil(remaining / (factor * worker_count))))`) while preserving exact indexed determinism, `ErrorPolicy` (`.fail_fast` / `.collect_all`), nested-deadlock checks, overlap rejection, and `base.context` cancellation.
+- `tasks.workers.stealing`: add individually linearizable FIFO small-batch stealing (`WorkDeque.steal_batch_into`, `WorkStealer.steal_batch_into` capped at `min(out.len, max_batch, max(1, avail / 2))`), enable small-batch victim stealing with victim rotation, lock-free `JoinGroup` fast-path accounting, fail-closed `JoinGroup` nesting depth check (`err_limit_exceeded` at depth > 64), pre-allocated per-worker `WorkerLocal` handles, atomic `global_pending` fast-empty checks, and coalesced worker wakeups in `Scheduler` while preserving exact once-per-ID execution and quiescent stats conservation.
+- `tasks.actors`: add opt-in zero-hidden-thread Deficit Round Robin multi-mailbox dispatcher (`DrrDispatcher[M]`, `DrrConfig`, `DrrQueueConfig`, `DrrQueueHandle`, `DrrDelivery[M]`, `DrrQueueStats`, `DrrStats` including `dropped` conservation) with explicit per-class quanta, variable message costs, O(active_queues) multi-round fast-forward, overflow-safe saturating credit caps, idle-queue deficit reset, generational handle retirement, and thread-safe ref-counted handles.
+- `tasks.reactor`: add Dekker re-arm/re-check wakeup coalescing (`wake_notified` published only after successful backend write + `wake_seq`) to the Linux `epoll`/`eventfd` backend with full portable backend parity so burst `wake()`, `try_submit()`, and earlier-timer `after()` calls coalesce redundant `eventfd` writes with zero lost wakeups across completion, timer, wake, cancellation, and close paths.
+- Expand DRIFT contract coverage across `tasks-workers`, `tasks-workers-stealing`, `tasks-actors`, and `tasks-reactor` (8 contracts / 100 cases).
+
 ## 0.2.0
 
 - `tasks.schedule`: add `SearchBudget` and `Schedule.next_after_bounded(after, budget)` bounding both civil-day probes (`max_day_probes`, preventing 400-year scans on impossible expressions such as `0 0 30 2 *`) and minute-candidate evaluations (`max_candidates`), rejecting zero or negative bounds fail-closed (`err_invalid_input`), and failing closed with `err_limit_exceeded` (`30606`) without returning a provisional best candidate when either bound exhausts before the earliest UTC match is confirmed.

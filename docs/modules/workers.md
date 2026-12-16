@@ -11,7 +11,9 @@ Fixed-size bounded worker pool (`Pool`) with explicit lifecycle separation
 (`new_pool` -> `start` -> `stop` -> `destroy`), bounded queue backpressure,
 nested-pool deadlock detection (including self-`stop`), disjoint
 `compute_partitions_into`, `for_each`, order-preserving `map_into[I, O]` with
-alias/overlap rejection, and consistent `WorkerStats`.
+alias/overlap rejection, opt-in guided self-scheduling (`for_each_guided`,
+`map_into_guided[I, O]`, `compute_guided_chunk_size`), and consistent
+`WorkerStats`.
 
 ## Error Codes
 
@@ -70,6 +72,15 @@ pub:
 	max_children  int               // >= 1
 }
 
+pub struct GuidedOptions {
+pub:
+	min_chunk     int               // >= 1
+	factor        int               // >= 1 (k in ceil(remaining / (k * worker_count)))
+	error_policy  tasks.ErrorPolicy // != .unset
+	max_callbacks int               // >= 1
+	max_children  int               // >= 1
+}
+
 pub struct WorkerStats {
 pub:
 	worker_count   int
@@ -97,6 +108,9 @@ invoked by the owning controller outside pool workers.
 - `(mut p Pool) submit(mut ctx bctx.Context, work WorkFn, user_data voidptr) !`
 - `(mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len int, work ChunkFn, user_data voidptr) !`
 - `map_into[I, O](mut p Pool, mut ctx bctx.Context, opts BatchOptions, input []I, mut out []O, map_fn MapFn[I, O], user_data voidptr) !`
+- `compute_guided_chunk_size(remaining int, worker_count int, min_chunk int, factor int) !int`
+- `(mut p Pool) for_each_guided(mut ctx bctx.Context, opts GuidedOptions, total_len int, work ChunkFn, user_data voidptr) !`
+- `map_into_guided[I, O](mut p Pool, mut ctx bctx.Context, opts GuidedOptions, input []I, mut out []O, map_fn MapFn[I, O], user_data voidptr) !`
 - `(mut p Pool) stop(mode ShutdownMode) !`
 - `(p &Pool) stats() WorkerStats`
 - `(p &Pool) is_worker_thread() bool`
@@ -122,3 +136,12 @@ invoked by the owning controller outside pool workers.
    admitted job (`completed + failed == submitted`, `discarded == 0`);
    `stop(.cancel_now)` cancels worker context, discards unstarted queued jobs
    (`completed + failed + discarded == submitted`), and joins all workers.
+5. **Opt-in guided self-scheduling:** `for_each_guided` and `map_into_guided`
+   submit at most `min(worker_count, ceil(total_len / min_chunk))` worker
+   drivers that dynamically claim disjoint ranges `[start, end)` from a
+   lock-free atomic cursor using `min(remaining, max(min_chunk, ceil(remaining
+   / (factor * worker_count))))`, preserving exact index-preserving outputs,
+   overlap rejection, nested-deadlock checks, `ErrorPolicy`, and cancellation
+   (never returning success while `cursor < total_len`). `Partition.index` is
+   unique across claimed chunks (`0..K-1`), not guaranteed monotonic with
+   `Partition.start`.
