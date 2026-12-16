@@ -11,12 +11,20 @@ $if linux {
 	fn C.pipe(fds &i32) int
 }
 
+struct CompReadCapture {
+mut:
+	got_ptr    voidptr
+	got_len    int
+	first_byte u8
+}
+
 fn dummy_comp_ok(user_data voidptr, buf &u8, len int) !int {
-	_ = user_data
-	if buf != unsafe { nil } && len > 0 {
-		unsafe {
-			mut p := &u8(buf)
-			p[0] = 42
+	if user_data != unsafe { nil } {
+		mut cap := unsafe { &CompReadCapture(user_data) }
+		cap.got_ptr = voidptr(buf)
+		cap.got_len = len
+		if buf != unsafe { nil } && len > 0 {
+			cap.first_byte = unsafe { buf[0] }
 		}
 	}
 	return len
@@ -402,12 +410,15 @@ fn test_reactor_completion_submit_cancel_and_deliver() {
 		*r_box = r_tmp
 	}
 	mut buf := []u8{len: 16}
+	buf[0] = 42
 	buf_ptr := unsafe { &buf[0] }
+	mut cap := &CompReadCapture{}
 	h1 := r_box.try_submit(CompletionOp{
-		token:   77
-		buf_ptr: buf_ptr
-		buf_len: 16
-		work:    dummy_comp_ok
+		token:     77
+		buf_ptr:   buf_ptr
+		buf_len:   16
+		work:      dummy_comp_ok
+		user_data: voidptr(cap)
 	}) or { panic(err) }
 	assert h1.is_valid()
 	assert h1.id() == 1
@@ -441,7 +452,9 @@ fn test_reactor_completion_submit_cancel_and_deliver() {
 	assert out[0].token == 77
 	assert out[0].completion_bytes == 16
 	assert out[0].completion_error_code == 0
-	assert buf[0] == 42
+	assert cap.got_ptr == voidptr(buf_ptr)
+	assert cap.got_len == 16
+	assert cap.first_byte == 42
 
 	assert out[1].kind == .completion
 	assert out[1].completion_id == h3.id()
@@ -450,6 +463,7 @@ fn test_reactor_completion_submit_cancel_and_deliver() {
 	unsafe {
 		buf.free()
 		out.free()
+		free(cap)
 		free(ctx_box)
 	}
 	r_box.destroy()
@@ -496,21 +510,28 @@ fn test_reactor_close_and_overflow() {
 	}
 }
 
-fn busy_wait_worker(r_ptr &Reactor, sem_ptr &sync.Semaphore, err_code &int) {
+fn busy_wait_worker(r_ptr &Reactor, sem_ptr &sync.Semaphore, err_code &u64) {
 	mut r := unsafe { &Reactor(r_ptr) }
 	mut sem := unsafe { &sync.Semaphore(sem_ptr) }
-	mut ctx := bctx.background()
+	mut bg := bctx.background()
+	mut ctx, mut cancel := bctx.with_timeout_bounded(mut bg, 2 * time.second, 2, 2) or {
+		stdatomic.store_u64(err_code, u64(errors.code_of(err)))
+		errors.destroy_error(err)
+		sem.post()
+		return
+	}
 	mut out := []Event{len: 2}
 	sem.post()
 	_ := r.wait_into(mut ctx, mut out) or {
-		unsafe {
-			mut ec := &int(err_code)
-			*ec = errors.code_of(err)
-		}
+		stdatomic.store_u64(err_code, u64(errors.code_of(err)))
 		unsafe { err.free() }
+		cancel.close()
+		ctx.destroy()
 		unsafe { out.free() }
 		return
 	}
+	cancel.close()
+	ctx.destroy()
 	unsafe { out.free() }
 }
 
@@ -530,11 +551,25 @@ fn test_reactor_busy_concurrent_wait_into() {
 		*r_box = r_tmp
 	}
 	mut sem := sync.new_semaphore()
-	mut err_arr := []int{len: 1}
+	mut err_arr := []u64{len: 1}
 	t := spawn busy_wait_worker(r_box, sem, unsafe { &err_arr[0] })
 	sem.wait()
-	time.sleep(5 * time.millisecond)
-	mut ctx := bctx.background()
+	mut worker_waiting := false
+	for _ in 0 .. 1000 {
+		r_box.state.mtx.lock()
+		w := r_box.state.waiting
+		r_box.state.mtx.unlock()
+		if w {
+			worker_waiting = true
+			break
+		}
+		time.sleep(1 * time.millisecond)
+	}
+	assert worker_waiting
+	mut bg := bctx.background()
+	mut ctx, mut cancel := bctx.with_timeout_bounded(mut bg, 2 * time.second, 2, 2) or {
+		panic(err)
+	}
 	mut out := []Event{len: 2}
 	if _ := r_box.wait_into(mut ctx, mut out) {
 		assert false
@@ -542,9 +577,11 @@ fn test_reactor_busy_concurrent_wait_into() {
 		assert errors.code_of(err) == err_busy
 		errors.destroy_error(err)
 	}
+	cancel.close()
+	ctx.destroy()
 	r_box.wake() or { panic(err) }
 	t.wait()
-	assert err_arr[0] == 0
+	assert stdatomic.load_u64(unsafe { &err_arr[0] }) == 0
 	unsafe {
 		err_arr.free()
 		out.free()

@@ -944,6 +944,7 @@ pub fn (mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len 
 	}
 
 	mut submit_err_code := 0
+	mut admitted_parts := 0
 	for i := 0; i < n_parts; i++ {
 		if bs.ctx.is_done() {
 			break
@@ -975,6 +976,7 @@ pub fn (mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len 
 			bs.cancel_h.cancel()
 			break
 		}
+		admitted_parts++
 		stdatomic.add_u64(&st.submitted, 1)
 	}
 
@@ -1002,7 +1004,7 @@ pub fn (mut p Pool) for_each(mut ctx bctx.Context, opts BatchOptions, total_len 
 	if submit_err_code != 0 {
 		return map_queue_err(submit_err_code)
 	}
-	if bs.any_discarded {
+	if bs.any_discarded || admitted_parts < n_parts {
 		return errors.new_literal(err_closed, .closed, 'pool stopped before batch completed')
 	}
 }
