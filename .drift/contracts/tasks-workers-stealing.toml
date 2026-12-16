@@ -151,7 +151,7 @@ then.int_secondary = 65
 then.bool_output = true
 
 [approval]
-behavior_ref = "dr2b:a548e902267b"
+behavior_ref = "dr2b:700cb489cd95"
 assurance_ref = "dr2a:0c114c583fae"
 by = "Lukasz Radkiewicz"
-at = 2026-12-10T23:41:18Z
+at = 2026-12-16T15:05:56Z
