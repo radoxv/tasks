@@ -2,8 +2,7 @@
 
 User-visible changes, newest release first.
 
-## [Unreleased]
-
+## 0.3.1
 - `tasks.resilience`: remove unsafe immutable-to-mutable waiter cast in `BulkheadInternal.remove_waiter_locked`, check `retry_run` cumulative delay `u64` overflow before acquiring retry budget or sleeping in `wait_for_backoff`, preserve actual `base.context` cancellation causes (e.g., `err_deadline_exceeded`) in `bulkhead_cancel_cb`, and re-check atomic cancellation under the bulkhead mutex before accepting a permit grant.
 - `tasks.reactor`: fix portable/Windows wakeup lost-wakeup and stale-token drain races in `reactor/reactor_default.c.v` by keeping `wake_pending` reset exclusive to `platform_drain_wake` under `wake_mtx` and draining all queued semaphore tokens with `try_wait()`, clarify last-handle `Reactor.destroy()` completion payload lifetime in docs, and remove unsafe mutable aliasing in `reactor_test.v`.
 - `tasks.workers` & `tasks.workers.stealing`: reject incomplete `Pool.for_each` batches (`admitted_parts < n_parts`) on concurrent `stop(.cancel_now)` instead of reporting false success, close `Scheduler.global_q` strictly before publishing `closed_flag = 1` in `stop_scheduler_state` so concurrent `fork`/`submit` cannot strand tasks after workers exit, fail closed on `WorkDeque.try_push_bottom` `max_u64` index exhaustion, and dynamically preserve per-worker `JoinGroup` ancestry tracking during depth-64 helping waits so self-wait deadlock detection cannot be bypassed.
