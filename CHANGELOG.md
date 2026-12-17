@@ -2,6 +2,10 @@
 
 User-visible changes, newest release first.
 
+## [Unreleased]
+
+- Bump `tools/drift/cli-version` to `0.16.2` and enable `vlint 0.3.5` (74 rules: `build-prod-lto-perf`, `mem-unsafe-mut-alias-hazard`).
+
 ## 0.3.1
 - `tasks.resilience`: remove unsafe immutable-to-mutable waiter cast in `BulkheadInternal.remove_waiter_locked`, check `retry_run` cumulative delay `u64` overflow before acquiring retry budget or sleeping in `wait_for_backoff`, preserve actual `base.context` cancellation causes (e.g., `err_deadline_exceeded`) in `bulkhead_cancel_cb`, and re-check atomic cancellation under the bulkhead mutex before accepting a permit grant.
 - `tasks.reactor`: fix portable/Windows wakeup lost-wakeup and stale-token drain races in `reactor/reactor_default.c.v` by keeping `wake_pending` reset exclusive to `platform_drain_wake` under `wake_mtx` and draining all queued semaphore tokens with `try_wait()`, clarify last-handle `Reactor.destroy()` completion payload lifetime in docs, and remove unsafe mutable aliasing in `reactor_test.v`.
