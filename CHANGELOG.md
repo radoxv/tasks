@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.4.0
+
 - `tasks.reactor`: use a preallocated indexed heap for O(log N) timer updates and an intrusive FIFO for O(1) completion cancellation. Preserve events on a late poll failure and give Linux readiness a turn when local work fills the output.
 - `tasks.reactor` (Linux): derive the epoll batch from `max_registrations` plus the wake fd. Use `Event.read_hangup` for peer write shutdown (TCP peer close need not set `hangup`). `close_registration()` now returns `!`, reports foreign handles, and leaves a live registration unchanged on an unexpected OS deletion failure.
 
