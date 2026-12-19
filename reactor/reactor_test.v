@@ -8,7 +8,10 @@ import sync.stdatomic
 import time
 
 $if linux {
-	fn C.pipe(fds &i32) int
+	#include <sys/socket.h>
+	fn C.pipe(fds &i32) i32
+	fn C.socketpair(domain i32, kind i32, protocol i32, fds &i32) i32
+	fn C.shutdown(fd i32, how i32) i32
 }
 
 struct CompReadCapture {
@@ -651,10 +654,428 @@ fn test_reactor_linux_pipe_readiness_and_stale_filter() {
 
 		// Re-register and close_registration idempotently
 		mut reg2 := r.register_fd(rfd, Interest{ readable: true }, 456) or { panic(err) }
-		r.close_registration(mut reg2)
-		r.close_registration(mut reg2)
+		r.close_registration(mut reg2) or { panic(err) }
+		r.close_registration(mut reg2) or { panic(err) }
 		assert !reg2.is_valid()
 	}
+}
+
+fn test_reactor_linux_poll_failure_delivers_completions_before_reporting_error() ! {
+	$if linux {
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   2
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		mut ctx := bctx.background()
+		mut out := []Event{len: 3}
+		defer {
+			r.destroy()
+			unsafe { out.free() }
+		}
+		epfd := r.state.backend.epfd
+		r.state.backend.epfd = -1
+		first := r.try_submit(CompletionOp{ token: 15, buf_len: 9, work: dummy_comp_ok })!
+		second := r.try_submit(CompletionOp{ token: 15, work: dummy_comp_fail })!
+		n := r.wait_into(mut ctx, mut out) or {
+			r.state.backend.epfd = epfd
+			return err
+		}
+		r.state.backend.epfd = epfd
+		assert n == 2
+		assert out[0].kind == .completion && out[0].completion_id == first.id()
+		assert out[0].completion_bytes == 9 && !out[0].error_flag
+		assert out[1].kind == .completion && out[1].completion_id == second.id()
+		assert out[1].error_flag && out[1].completion_error_code == 99001
+
+		later := r.try_submit(CompletionOp{ token: 17, work: dummy_comp_ok })!
+		if _ := r.wait_into(mut ctx, mut out) {
+			assert false, 'expected deferred error even after repairing epoll'
+		} else {
+			assert errors.code_of(err) == err_os_failure
+			errors.destroy_error(err)
+		}
+		assert out[0].completion_id == first.id() && out[1].completion_id == second.id()
+		n2 := r.wait_into(mut ctx, mut out)!
+		assert n2 == 1 && out[0].kind == .completion && out[0].completion_id == later.id()
+	}
+}
+
+fn test_reactor_linux_large_batch_and_atomic_registration_close() ! {
+	$if linux {
+		count := 80
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: count
+			max_timers:        1
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		mut fds := []i32{cap: count}
+		mut seen := []bool{len: count}
+		mut out := []Event{len: count + 1}
+		defer {
+			r.destroy()
+			for fd in fds {
+				C.close(fd)
+			}
+			unsafe {
+				fds.free()
+				seen.free()
+				out.free()
+			}
+		}
+		mut first := Registration{}
+		for i in 0 .. count {
+			fd := C.eventfd(1, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+			assert fd >= 0
+			fds << fd
+			h := r.register_fd(int(fd), Interest{ readable: true }, u64(i))!
+			if i == 0 {
+				first = h
+			}
+		}
+		epfd := r.state.backend.epfd
+		r.state.backend.epfd = -1
+		if _ := r.close_registration(mut first) {
+			assert false, 'expected epoll deletion error'
+		} else {
+			assert errors.code_of(err) == err_os_failure
+			errors.destroy_error(err)
+		}
+		r.state.backend.epfd = epfd
+		assert first.is_valid() && first.fd() == int(fds[0])
+		mut root := bctx.background()
+		mut ctx, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		defer {
+			cancel.close()
+			ctx.destroy()
+		}
+		n := r.wait_into(mut ctx, mut out)!
+		assert n == count
+		for i in 0 .. n {
+			ev := out[i]
+			assert ev.kind == .readiness && ev.readable && ev.token < u64(count)
+			assert !seen[int(ev.token)]
+			seen[int(ev.token)] = true
+		}
+		r.close_registration(mut first)!
+		assert !first.is_valid()
+		n2 := r.wait_into(mut ctx, mut out)!
+		assert n2 == count - 1
+		for i in 0 .. n2 {
+			assert out[i].token != 0
+		}
+	}
+}
+
+fn test_reactor_linux_half_close_and_fairness_with_single_slot() ! {
+	$if linux {
+		mut pair := [2]i32{}
+		assert C.socketpair(i32(C.AF_UNIX), i32(C.SOCK_STREAM | C.SOCK_CLOEXEC), 0, &pair[0]) == 0
+		mut peer := pair[1]
+		defer {
+			if peer >= 0 {
+				C.close(peer)
+			}
+			C.close(pair[0])
+		}
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        4
+			max_completions:   2
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		mut out := []Event{len: 1}
+		defer {
+			r.destroy()
+			unsafe { out.free() }
+		}
+		_ = r.register_fd(int(pair[0]), Interest{ readable: true }, 99)!
+		byte_val := u8(42)
+		assert C.write(peer, &byte_val, 1) == 1
+		assert C.shutdown(peer, i32(C.SHUT_WR)) == 0
+		mut root := bctx.background()
+		mut ctx, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		defer {
+			cancel.close()
+			ctx.destroy()
+		}
+		for i in 0 .. 4 {
+			_ = r.after(0, u64(i + 1))!
+		}
+		for i in 0 .. 4 {
+			n := r.wait_into(mut ctx, mut out)!
+			assert n == 1
+			if i % 2 == 0 {
+				assert out[0].kind == .timer && out[0].token == u64(i / 2 + 1)
+			} else {
+				assert out[0].kind == .readiness && out[0].token == 99
+				assert out[0].readable && out[0].read_hangup && !out[0].hangup
+			}
+		}
+		mut received := u8(0)
+		assert C.read(pair[0], &received, 1) == 1 && received == byte_val
+		assert C.read(pair[0], &received, 1) == 0
+		assert C.write(pair[0], &byte_val, 1) == 1
+		assert C.read(peer, &received, 1) == 1 && received == byte_val
+		assert C.close(peer) == 0
+		peer = -1
+		for _ in 0 .. 2 {
+			n := r.wait_into(mut ctx, mut out)!
+			assert n == 1 && out[0].kind == .timer
+			n2 := r.wait_into(mut ctx, mut out)!
+			assert n2 == 1 && out[0].kind == .readiness && out[0].hangup
+		}
+	}
+}
+
+struct CloseOnCompletion {
+mut:
+	r   Reactor
+	reg Registration
+}
+
+fn close_fd_in_completion(data voidptr, _ &u8, _ int) !int {
+	mut state := unsafe { &CloseOnCompletion(data) }
+	state.r.close_registration(mut state.reg)!
+	return 0
+}
+
+fn test_reactor_linux_reserved_slot_filters_callback_deregistration_and_preserves_timers() ! {
+	$if linux {
+		fd := C.eventfd(1, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+		assert fd >= 0
+		defer {
+			C.close(fd)
+		}
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   2
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		mut out := []Event{len: 2}
+		defer {
+			r.destroy()
+			unsafe { out.free() }
+		}
+		reg := r.register_fd(int(fd), Interest{ readable: true }, 99)!
+		mut root := bctx.background()
+		mut ctx, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		defer {
+			cancel.close()
+			ctx.destroy()
+		}
+		for _ in 0 .. 2 {
+			_ = r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		}
+		n := r.wait_into(mut ctx, mut out)!
+		assert n == 2 && out[0].kind == .completion && out[1].kind == .completion
+
+		owner := r.clone_handle()!
+		mut removal := &CloseOnCompletion{ r: owner, reg: reg }
+		defer {
+			removal.r.destroy()
+			unsafe { free(removal) }
+		}
+		closes := r.try_submit(CompletionOp{
+			work:      close_fd_in_completion
+			user_data: voidptr(removal)
+		})!
+		n2 := r.wait_into(mut ctx, mut out)!
+		assert n2 == 1 && out[0].completion_id == closes.id() && !out[0].error_flag
+		assert !removal.reg.is_valid()
+
+		r.wake()!
+		rearm := r.wait_into(mut ctx, mut out)!
+		assert rearm == 1 && out[0].kind == .wake
+		_ = r.register_fd(int(fd), Interest{ readable: true }, 100)!
+		_ = r.after(0, 66)!
+		for _ in 0 .. 2 {
+			_ = r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		}
+		n3 := r.wait_into(mut ctx, mut out)!
+		assert n3 == 2 && out[0].kind == .completion && out[1].kind == .completion
+		later := r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		n4 := r.wait_into(mut ctx, mut out)!
+		assert n4 == 2 && out[0].kind == .timer && out[0].token == 66
+		assert out[1].kind == .readiness && out[1].token == 100
+		n5 := r.wait_into(mut ctx, mut out)!
+		assert n5 == 2 && out[0].kind == .completion && out[0].completion_id == later.id()
+		assert out[1].kind == .readiness && out[1].token == 100
+	}
+}
+
+fn test_reactor_linux_single_slot_probe_error_does_not_pin_priority() ! {
+	$if linux {
+		fd := C.eventfd(0, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+		assert fd >= 0
+		defer {
+			C.close(fd)
+		}
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   2
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		mut out := []Event{len: 1}
+		defer {
+			r.destroy()
+			unsafe { out.free() }
+		}
+		_ = r.register_fd(int(fd), Interest{ readable: true }, 99)!
+		_ = r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		later := r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		mut ctx := bctx.background()
+		_ = r.wait_into(mut ctx, mut out)!
+		epfd := r.state.backend.epfd
+		r.state.backend.epfd = -1
+		if _ := r.wait_into(mut ctx, mut out) {
+			assert false, 'expected an error before writing events'
+		} else {
+			assert errors.code_of(err) == err_os_failure
+			errors.destroy_error(err)
+		}
+		n := r.wait_into(mut ctx, mut out) or {
+			r.state.backend.epfd = epfd
+			return err
+		}
+		r.state.backend.epfd = epfd
+		assert n == 1 && out[0].kind == .completion && out[0].completion_id == later.id()
+
+		_ = r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		_ = r.try_submit(CompletionOp{ work: dummy_comp_ok })!
+		r.wake()!
+		counter := u64(1)
+		assert C.write(fd, &counter, uint(sizeof(u64))) == int(sizeof(u64))
+		mut bounded, mut cancel := bctx.with_timeout_bounded(mut ctx, time.second, 2, 2)!
+		defer {
+			cancel.close()
+			bounded.destroy()
+		}
+		mut readiness := -1
+		mut wakes := 0
+		mut completions := 0
+		for i in 0 .. 4 {
+			_ = r.wait_into(mut bounded, mut out)!
+			match out[0].kind {
+				.readiness {
+					readiness = i
+					mut consumed := u64(0)
+					assert C.read(fd, &consumed, uint(sizeof(u64))) == int(sizeof(u64))
+				}
+				.wake { wakes++ }
+				.completion { completions++ }
+				else {
+					assert false
+				}
+			}
+		}
+		assert readiness >= 0 && readiness <= 1 && wakes == 1 && completions == 2
+	}
+}
+
+fn test_reactor_linux_close_registration_allows_reuse_after_fd_was_closed() ! {
+	$if linux {
+		mut fd := C.eventfd(0, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+		assert fd >= 0
+		defer {
+			if fd >= 0 {
+				C.close(fd)
+			}
+		}
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		defer {
+			r.destroy()
+		}
+		mut reg := r.register_fd(int(fd), Interest{ readable: true }, 1)!
+		mut stale := reg
+		mut empty := Reactor{}
+		if _ := empty.close_registration(mut reg) {
+			assert false, 'an uninitialized receiver must not consume a live handle'
+		} else {
+			assert errors.code_of(err) == err_uninitialized
+			errors.destroy_error(err)
+		}
+		assert C.close(fd) == 0
+		r.close_registration(mut reg)!
+		assert !reg.is_valid()
+		fd = C.eventfd(1, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+		assert fd >= 0
+		_ = r.register_fd(int(fd), Interest{ readable: true }, 2)!
+		r.close_registration(mut stale)!
+		assert !stale.is_valid()
+		mut root := bctx.background()
+		mut ctx, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		mut out := []Event{len: 2}
+		defer {
+			cancel.close()
+			ctx.destroy()
+			unsafe { out.free() }
+		}
+		n := r.wait_into(mut ctx, mut out)!
+		assert n == 1 && out[0].kind == .readiness && out[0].token == 2
+	}
+}
+
+fn assert_completion_canceled(mut r Reactor, h CompletionHandle) {
+	canceled := r.cancel_completion(h) or { panic(err) }
+	assert canceled
+}
+
+fn assert_completion_stale(mut r Reactor, h CompletionHandle) {
+	if _ := r.cancel_completion(h) {
+		assert false, 'reused generation must not cancel a new entry'
+	} else {
+		assert errors.code_of(err) == err_stale_handle
+		errors.destroy_error(err)
+	}
+}
+
+fn test_reactor_completion_queue_cancels_head_tail_and_only_entry() ! {
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        1
+		max_completions:   3
+		poll_step:         time.millisecond
+		clock:             bctx.system_monotonic_source()
+	})!
+	mut out := []Event{len: 3}
+	defer {
+		r.destroy()
+		unsafe { out.free() }
+	}
+	op := CompletionOp{ work: dummy_comp_ok }
+	a := r.try_submit(op)!
+	b := r.try_submit(op)!
+	c := r.try_submit(op)!
+	cancel_order := [a, c, b]!
+	for h in cancel_order {
+		assert_completion_canceled(mut r, h)
+	}
+	d := r.try_submit(op)!
+	e := r.try_submit(op)!
+	f := r.try_submit(op)!
+	assert_completion_stale(mut r, b)
+	assert_completion_canceled(mut r, e)
+	mut ctx := bctx.background()
+	n := r.wait_into(mut ctx, mut out)!
+	assert n == 2
+	assert out[0].kind == .completion && out[0].completion_id == d.id()
+	assert out[1].kind == .completion && out[1].completion_id == f.id()
 }
 
 fn plain_err_comp(_ voidptr, _ &u8, _ int) !int {

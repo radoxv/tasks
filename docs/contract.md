@@ -14,7 +14,7 @@ intent; approved DRIFT contracts define verified behaviour.
 | `tasks-workers` | `tasks.workers` | `workers/workers.v`, `workers/workers_test.v`, `workers/workers_laws_test.v` | 10 |
 | `tasks-workers-stealing` | `tasks.workers.stealing` | `workers/stealing/**` | 10 |
 | `tasks-byteio` | `tasks.byteio` | `byteio/**` | 10 |
-| `tasks-reactor` | `tasks.reactor` | `reactor/**` | 10 |
+| `tasks-reactor` | `tasks.reactor` | `reactor/**` | 19 (12 existing + 7 draft) |
 | `tasks-actors` | `tasks.actors` | `actors/**` | 10 |
 | `tasks-schedule` | `tasks.schedule` | `schedule/**` | 14 |
 | `tasks-resilience` | `tasks.resilience` | `resilience/**` | 10 |
@@ -24,11 +24,14 @@ and test files (enforcing single-source-file layout at those layers) while
 `tasks-workers-stealing` binds `workers/stealing/**`, keeping code ownership
 globs strictly disjoint.
 
+The reactor draft adds seven bridge cases, five of which require Linux.
+Native Linux tests also exercise the two backend fault-injection cases.
+
 ## Assurance Rules
 
-- **No self-approval:** `.drift/config.toml` and `.drift/contracts/tasks-*.toml`
-  are drafted without `[approval]` blocks; only the repository owner runs
-  `drift approve`.
+- **No self-approval:** only the repository owner runs `drift approve`.
+  Editing a sealed contract leaves its existing `[approval]` intact; a
+  digest mismatch marks the amended contract as pending owner approval.
 - **Real SUT execution:** Every driver in `tools/drift/tests/tasks_*_drift_test.v`
   imports qualified production modules (`import tasks`, `import tasks.workers`,
   `import tasks.workers.stealing`, `import tasks.byteio`, `import tasks.reactor`,

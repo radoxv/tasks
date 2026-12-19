@@ -20,7 +20,11 @@ fn platform_capabilities() BackendCapabilities {
 	}
 }
 
-fn platform_init(mut pb PlatformBackend) int {
+fn platform_poll_capacity_valid(_ int) bool {
+	return true
+}
+
+fn platform_init(mut pb PlatformBackend, _ int) int {
 	pb.wake_sem = sync.new_semaphore()
 	stdatomic.store_u64(&pb.wake_pending, 0)
 	stdatomic.store_u64(&pb.wake_syscalls, 0)
@@ -91,15 +95,6 @@ fn platform_drain_wake(mut pb PlatformBackend) {
 		}
 	}
 	stdatomic.store_u64(&pb.wake_pending, 0)
-}
-
-struct RawPollEvent {
-	cookie     u64
-	is_wake    bool
-	readable   bool
-	writable   bool
-	hangup     bool
-	error_flag bool
 }
 
 fn platform_epoll_wait(mut pb PlatformBackend, timeout_ms int, max_events int) int {

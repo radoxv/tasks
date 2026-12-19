@@ -90,6 +90,7 @@ pub:
 	completion_id         u64
 	readable              bool
 	writable              bool
+	read_hangup           bool
 	hangup                bool
 	error_flag            bool
 	completion_bytes      int
@@ -188,49 +189,59 @@ struct RegEntry {
 	interest Interest
 }
 
-struct TimerEntry {
-	due_ns u64
-	seq    u64
-	token  u64
+struct CompletionEntry {
+	id u64
+	op CompletionOp
 }
 
-struct CompletionEntry {
-	id     u64
-	slot_h slots.Handle
-	op     CompletionOp
+struct CompletionLink {
+	prev slots.Handle
+	next slots.Handle
+}
+
+struct RawPollEvent {
+	cookie      u64
+	is_wake     bool
+	readable    bool
+	writable    bool
+	read_hangup bool
+	hangup      bool
+	error_flag  bool
 }
 
 struct ReactorState {
 mut:
-	mtx               &sync.Mutex = unsafe { nil }
-	wake_mtx          &sync.Mutex = unsafe { nil }
-	ref_count         u64
-	in_flight_wakes   u64
-	user_wake_pending u64
-	wake_seq          u64
-	wake_closed_flag  u64
-	id                u64
-	clock             bctx.MonotonicClockRef
-	poll_step         time.Duration
-	max_regs          int
-	max_timers        int
-	max_comps         int
-	regs              slots.SlotMap[RegEntry]
-	reg_handles       memory.Buffer[slots.Handle]
-	timers            slots.SlotMap[TimerEntry]
-	timer_slot_gen    memory.Buffer[u32]
-	comps             slots.SlotMap[CompletionEntry]
-	comp_slot_gen     memory.Buffer[u32]
-	comp_queue        memory.Buffer[slots.Handle]
-	comp_q_head       int
-	comp_q_len        int
-	comp_scratch      memory.Buffer[CompletionEntry]
-	next_timer_seq    u64
-	next_comp_id      u64
-	waiting           bool
-	closed            bool
-	wake_closed       bool
-	backend           PlatformBackend
+	mtx                &sync.Mutex = unsafe { nil }
+	wake_mtx           &sync.Mutex = unsafe { nil }
+	ref_count          u64
+	in_flight_wakes    u64
+	user_wake_pending  u64
+	wake_seq           u64
+	wake_closed_flag   u64
+	id                 u64
+	clock              bctx.MonotonicClockRef
+	poll_step          time.Duration
+	max_regs           int
+	max_timers         int
+	max_comps          int
+	regs               slots.SlotMap[RegEntry]
+	reg_handles        memory.Buffer[slots.Handle]
+	timers             slots.SlotMap[u64]
+	timer_heap         TimerHeap
+	comps              slots.SlotMap[CompletionEntry]
+	comp_slot_gen      memory.Buffer[u32]
+	comp_links         memory.Buffer[CompletionLink]
+	comp_head          slots.Handle
+	comp_tail          slots.Handle
+	comp_scratch       memory.Buffer[CompletionEntry]
+	next_timer_seq     u64
+	next_comp_id       u64
+	waiting            bool
+	prefer_readiness   bool
+	poll_error_pending bool
+	closed             bool
+	wake_closed        bool
+	backend            PlatformBackend
 }
 
 // Reactor is a single-waiter event loop for I/O readiness, monotonic timers,
@@ -268,10 +279,10 @@ fn free_reactor_state(st &ReactorState) {
 	s.regs.destroy()
 	s.reg_handles.destroy()
 	s.timers.destroy()
-	s.timer_slot_gen.destroy()
+	s.timer_heap.destroy()
 	s.comps.destroy()
 	s.comp_slot_gen.destroy()
-	s.comp_queue.destroy()
+	s.comp_links.destroy()
 	s.comp_scratch.destroy()
 	if s.wake_mtx != unsafe { nil } {
 		s.wake_mtx.destroy()
@@ -295,7 +306,8 @@ fn map_init_error(err IError) IError {
 pub fn new_reactor(cfg ReactorConfig) !Reactor {
 	if cfg.max_registrations < 1 || cfg.max_timers < 1 || cfg.max_completions < 1
 		|| i64(cfg.max_registrations) > i64(max_i32) || i64(cfg.max_timers) > i64(max_i32)
-		|| i64(cfg.max_completions) > i64(max_i32) || cfg.poll_step <= 0 || !cfg.clock.is_valid() {
+		|| i64(cfg.max_completions) > i64(max_i32) || cfg.poll_step <= 0 || !cfg.clock.is_valid()
+		|| !platform_poll_capacity_valid(cfg.max_registrations) {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid reactor config')
 	}
 	rid := next_reactor_id()!
@@ -326,25 +338,25 @@ pub fn new_reactor(cfg ReactorConfig) !Reactor {
 	st.reg_handles = memory.buffer[slots.Handle](cfg.max_registrations) or {
 		return map_init_error(err)
 	}
-	st.timers = slots.new_slot_map[TimerEntry](slots.SlotMapConfig{
+	st.timers = slots.new_slot_map[u64](slots.SlotMapConfig{
 		capacity:       cfg.max_timers
 		max_generation: max_u32
 		wrap_policy:    .retire_slot
 	}) or { return map_init_error(err) }
-	st.timer_slot_gen = memory.buffer[u32](cfg.max_timers) or { return map_init_error(err) }
+	st.timer_heap.init(cfg.max_timers) or { return map_init_error(err) }
 	st.comps = slots.new_slot_map[CompletionEntry](slots.SlotMapConfig{
 		capacity:       cfg.max_completions
 		max_generation: max_u32
 		wrap_policy:    .retire_slot
 	}) or { return map_init_error(err) }
 	st.comp_slot_gen = memory.buffer[u32](cfg.max_completions) or { return map_init_error(err) }
-	st.comp_queue = memory.buffer[slots.Handle](cfg.max_completions) or {
+	st.comp_links = memory.buffer[CompletionLink](cfg.max_completions) or {
 		return map_init_error(err)
 	}
 	st.comp_scratch = memory.buffer[CompletionEntry](cfg.max_completions) or {
 		return map_init_error(err)
 	}
-	if platform_init(mut st.backend) < 0 {
+	if platform_init(mut st.backend, cfg.max_registrations) < 0 {
 		return errors.new_literal(err_os_failure, .internal, 'failed to initialize reactor backend')
 	}
 	ok = true
@@ -491,29 +503,28 @@ pub fn (mut r Reactor) deregister(mut reg Registration) ! {
 	reg = Registration{}
 }
 
-// close_registration idempotently deregisters reg if valid and still live.
-pub fn (mut r Reactor) close_registration(mut reg Registration) {
-	if r.state == unsafe { nil } || !reg.is_valid() {
+// close_registration idempotently deregisters a live reg. On failure reg remains valid for retry.
+pub fn (mut r Reactor) close_registration(mut reg Registration) ! {
+	if !reg.is_valid() {
 		reg = Registration{}
 		return
 	}
-	mut st := r.state
+	mut st := r.check_state()!
 	if reg.reactor_id != st.id {
-		return
-	}
-	if !platform_capabilities().native_fd_readiness {
-		reg = Registration{}
-		return
+		return errors.new_literal(err_store_mismatch, .conflict, 'registration belongs to a different reactor')
 	}
 	st.mtx.lock()
+	defer {
+		st.mtx.unlock()
+	}
 	if !st.closed {
-		if entry := st.regs.remove(reg.slot_handle) {
-			_ = platform_deregister_fd(mut st.backend, entry.fd)
-		} else {
-			errors.destroy_error(err)
+		if entry := st.regs.get(reg.slot_handle) {
+			if platform_deregister_fd(mut st.backend, entry.fd) < 0 {
+				return errors.new_literal(err_os_failure, .internal, 'epoll_ctl del failed')
+			}
+			_ = st.regs.remove(reg.slot_handle) or { return map_slot_error(err) }
 		}
 	}
-	st.mtx.unlock()
 	reg = Registration{}
 }
 
@@ -534,32 +545,21 @@ pub fn (mut r Reactor) after(delay_ns u64, token u64) !TimerHandle {
 		st.mtx.unlock()
 		return errors.new_literal(err_overflow, .invalid_input, 'timer sequence overflow')
 	}
-	mut has_earlier := false
-	mut earliest_due := u64(0)
+	mut should_wake := false
 	if st.waiting {
-		mut it := st.timers.iter()
-		for item in it {
-			if !has_earlier || item.value.due_ns < earliest_due {
-				has_earlier = true
-				earliest_due = item.value.due_ns
-			}
-		}
+		should_wake = if first := st.timer_heap.first() { due_ns < first.due_ns } else { true }
 	}
 	seq := st.next_timer_seq
-	h := st.timers.insert(TimerEntry{
-		due_ns: due_ns
-		seq:    seq
-		token:  token
-	}) or {
+	h := st.timers.insert(token) or {
 		st.mtx.unlock()
 		return map_slot_error(err)
 	}
 	st.next_timer_seq++
-	st.timer_slot_gen.set(int(h.index()), h.generation()) or {
-		st.mtx.unlock()
-		return err
-	}
-	should_wake := st.waiting && (!has_earlier || due_ns < earliest_due)
+	st.timer_heap.push(TimerNode{
+		due_ns: due_ns
+		seq:    seq
+		handle: h
+	})
 	st.mtx.unlock()
 	if should_wake {
 		wake_state(st, false) or { unsafe { err.free() } }
@@ -593,12 +593,9 @@ pub fn (mut r Reactor) cancel_timer(h TimerHandle) !bool {
 	}
 	_ := st.timers.remove(h.slot_handle) or {
 		code := errors.code_of(err)
-		unsafe { err.free() }
+		errors.destroy_error(err)
 		if code == slots.err_stale_handle {
-			last_gen := st.timer_slot_gen.at(int(h.slot_handle.index())) or {
-				unsafe { err.free() }
-				return errors.new_literal(err_stale_handle, .conflict, 'stale timer handle')
-			}
+			last_gen := st.timer_heap.slot_index(int(h.slot_handle.index())).generation
 			if last_gen == h.slot_handle.generation() {
 				return false
 			}
@@ -609,7 +606,44 @@ pub fn (mut r Reactor) cancel_timer(h TimerHandle) !bool {
 		}
 		return errors.new_literal(err_invalid_handle, .invalid_input, 'invalid timer handle')
 	}
+	st.timer_heap.remove(h.slot_handle)
 	return true
+}
+
+fn (st &ReactorState) comp_link(h slots.Handle) CompletionLink {
+	return st.comp_links.at(int(h.index())) or { panic(err) }
+}
+
+fn (mut st ReactorState) set_comp_link(h slots.Handle, link CompletionLink) {
+	st.comp_links.set(int(h.index()), link) or { panic(err) }
+}
+
+fn (mut st ReactorState) enqueue_completion(h slots.Handle) {
+	st.set_comp_link(h, CompletionLink{ prev: st.comp_tail })
+	if st.comp_tail.is_valid() {
+		tail := st.comp_link(st.comp_tail)
+		st.set_comp_link(st.comp_tail, CompletionLink{ prev: tail.prev, next: h })
+	} else {
+		st.comp_head = h
+	}
+	st.comp_tail = h
+}
+
+fn (mut st ReactorState) unlink_completion(h slots.Handle) {
+	link := st.comp_link(h)
+	if link.prev.is_valid() {
+		prev := st.comp_link(link.prev)
+		st.set_comp_link(link.prev, CompletionLink{ prev: prev.prev, next: link.next })
+	} else {
+		st.comp_head = link.next
+	}
+	if link.next.is_valid() {
+		next := st.comp_link(link.next)
+		st.set_comp_link(link.next, CompletionLink{ prev: link.prev, next: next.next })
+	} else {
+		st.comp_tail = link.prev
+	}
+	st.set_comp_link(h, CompletionLink{})
 }
 
 // try_submit enqueues a bounded CompletionOp for execution on the wait_into thread.
@@ -636,28 +670,8 @@ pub fn (mut r Reactor) try_submit(op CompletionOp) !CompletionHandle {
 		return map_slot_error(err)
 	}
 	st.next_comp_id++
-	st.comp_slot_gen.set(int(h.index()), h.generation()) or {
-		st.mtx.unlock()
-		return err
-	}
-	st.comps.replace(h, CompletionEntry{
-		id:     cid
-		slot_h: h
-		op:     op
-	}) or {
-		if _ := st.comps.remove(h) {
-		} else {
-			errors.destroy_error(err)
-		}
-		st.mtx.unlock()
-		return map_slot_error(err)
-	}
-	tail := (st.comp_q_head + st.comp_q_len) % st.max_comps
-	st.comp_queue.set(tail, h) or {
-		st.mtx.unlock()
-		return err
-	}
-	st.comp_q_len++
+	st.comp_slot_gen.set(int(h.index()), h.generation()) or { panic(err) }
+	st.enqueue_completion(h)
 	should_wake := st.waiting
 	st.mtx.unlock()
 	if should_wake {
@@ -692,12 +706,9 @@ pub fn (mut r Reactor) cancel_completion(h CompletionHandle) !bool {
 	}
 	_ := st.comps.remove(h.slot_handle) or {
 		code := errors.code_of(err)
-		unsafe { err.free() }
+		errors.destroy_error(err)
 		if code == slots.err_stale_handle {
-			last_gen := st.comp_slot_gen.at(int(h.slot_handle.index())) or {
-				unsafe { err.free() }
-				return errors.new_literal(err_stale_handle, .conflict, 'stale completion handle')
-			}
+			last_gen := st.comp_slot_gen.at(int(h.slot_handle.index())) or { panic(err) }
 			if last_gen == h.slot_handle.generation() {
 				return false
 			}
@@ -708,31 +719,7 @@ pub fn (mut r Reactor) cancel_completion(h CompletionHandle) !bool {
 		}
 		return errors.new_literal(err_invalid_handle, .invalid_input, 'invalid completion handle')
 	}
-	// Compact h.slot_handle out of comp_queue so comp_q_len == comps.len().
-	mut found_pos := -1
-	for i := 0; i < st.comp_q_len; i++ {
-		idx := (st.comp_q_head + i) % st.max_comps
-		qh := st.comp_queue.at(idx) or {
-			unsafe { err.free() }
-			continue
-		}
-		if qh.equals(h.slot_handle) {
-			found_pos = i
-			break
-		}
-	}
-	if found_pos >= 0 {
-		for i := found_pos; i + 1 < st.comp_q_len; i++ {
-			dst := (st.comp_q_head + i) % st.max_comps
-			src := (st.comp_q_head + i + 1) % st.max_comps
-			nxt := st.comp_queue.at(src) or {
-				unsafe { err.free() }
-				slots.Handle{}
-			}
-			st.comp_queue.set(dst, nxt) or { unsafe { err.free() } }
-		}
-		st.comp_q_len--
-	}
+	st.unlink_completion(h.slot_handle)
 	return true
 }
 
@@ -816,8 +803,66 @@ fn map_ctx_cause(cause int) IError {
 	return errors.new_literal(err_canceled, .canceled, 'wait_into canceled')
 }
 
+fn (mut st ReactorState) poll_readiness(timeout_ms int, mut out []Event, start int, limit int) int {
+	n := platform_epoll_wait(mut st.backend, timeout_ms, limit)
+	if n <= 0 {
+		return n
+	}
+	for i in 0 .. n {
+		if platform_event_at(&st.backend, i).is_wake {
+			st.wake_mtx.lock()
+			platform_drain_wake(mut st.backend)
+			st.wake_mtx.unlock()
+			break
+		}
+	}
+	st.mtx.lock()
+	defer {
+		st.mtx.unlock()
+	}
+	mut written := start
+	for i in 0 .. n {
+		raw := platform_event_at(&st.backend, i)
+		if raw.is_wake {
+			continue
+		}
+		idx := u32(raw.cookie >> 32)
+		gen := u32(raw.cookie & u64(0xffff_ffff))
+		if u64(idx) >= u64(st.max_regs) || gen == 0 {
+			continue
+		}
+		h := st.reg_handles.at(int(idx)) or { panic(err) }
+		if h.generation() != gen {
+			continue
+		}
+		if entry := st.regs.get(h) {
+			out[written] = Event{
+				kind:        .readiness
+				token:       entry.token
+				readable:    raw.readable
+				writable:    raw.writable
+				read_hangup: raw.read_hangup
+				hangup:      raw.hangup
+				error_flag:  raw.error_flag
+			}
+			written++
+		}
+	}
+	return written - start
+}
+
+fn (mut st ReactorState) emit_user_wake(mut out []Event, start int, limit int) int {
+	if start < limit && stdatomic.compare_and_swap_u64(&st.user_wake_pending, 1, 0) {
+		out[start] = Event{ kind: .wake }
+		return start + 1
+	}
+	return start
+}
+
 // wait_into blocks until at least one readiness, timer, wake, or completion event is ready
 // or ctx is canceled/expired, writing up to out.len events into out and returning the count.
+// If polling fails after events have been written, it returns the events and reports the
+// poll error on the next otherwise valid wait, before dequeuing any new work.
 pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 	mut st := r.check_state()!
 	if out.len == 0 {
@@ -852,6 +897,10 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 	if cause0 != 0 {
 		return map_ctx_cause(cause0)
 	}
+	if st.poll_error_pending {
+		st.poll_error_pending = false
+		return errors.new_literal(err_os_failure, .internal, 'reactor poll failed on previous wait')
+	}
 	mut reg := ctx.on_cancel(reactor_cancel_cb, voidptr(st)) or {
 		unsafe { err.free() }
 		return errors.new_literal(err_context_callbacks_full, .limit_exceeded, 'context callback table full')
@@ -860,42 +909,60 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 		reg.close()
 	}
 
-	mut written := 0
 	for {
 		// Snapshot wake_seq before inspecting pending logical work (Dekker C0).
 		seq0 := stdatomic.load_u64(&st.wake_seq)
 
-		// 1. Dequeue pending completions under lock, execute outside lock.
-		mut popped_comps := 0
+		mut written := 0
+		turn_now := if st.prefer_readiness && out.len > 1 { st.clock.now_ns() } else { u64(0) }
 		st.mtx.lock()
 		if st.closed {
 			st.mtx.unlock()
 			return errors.new_literal(err_closed, .closed, 'reactor is closed')
 		}
-		for st.comp_q_len > 0 && written + popped_comps < out.len {
-			h := st.comp_queue.at(st.comp_q_head) or {
-				unsafe { err.free() }
-				break
+		priority := st.prefer_readiness && st.regs.len() > 0
+		if priority && out.len == 1 {
+			// With one slot, take a readiness-only turn if it can make progress.
+			st.mtx.unlock()
+			n := st.poll_readiness(0, mut out, 0, 1)
+			if n < 0 {
+				st.prefer_readiness = false
+				return errors.new_literal(err_os_failure, .internal, 'reactor poll failed')
 			}
-			st.comp_q_head = (st.comp_q_head + 1) % st.max_comps
-			st.comp_q_len--
-			if entry := st.comps.remove(h) {
-				st.comp_scratch.set(popped_comps, entry) or {
-					unsafe { err.free() }
-					break
+			if n > 0 {
+				st.prefer_readiness = false
+				return n
+			}
+			st.mtx.lock()
+			if st.closed {
+				st.mtx.unlock()
+				return errors.new_literal(err_closed, .closed, 'reactor is closed')
+			}
+		}
+		reserve := priority && out.len > 1
+		local_limit := if reserve { out.len - 1 } else { out.len }
+		mut completion_limit := local_limit
+		if reserve {
+			// Don't take the newly reserved slot out of an already due timer's turn.
+			if first := st.timer_heap.first() {
+				if first.due_ns <= turn_now {
+					completion_limit--
 				}
-				popped_comps++
-			} else {
-				errors.destroy_error(err)
 			}
+		}
+		// Dequeue under lock, execute outside it.
+		mut popped_comps := 0
+		for st.comp_head.is_valid() && popped_comps < completion_limit {
+			h := st.comp_head
+			entry := st.comps.remove(h) or { panic(err) }
+			st.unlink_completion(h)
+			st.comp_scratch.set(popped_comps, entry) or { panic(err) }
+			popped_comps++
 		}
 		st.mtx.unlock()
 
 		for i := 0; i < popped_comps; i++ {
-			entry := st.comp_scratch.at(i) or {
-				unsafe { err.free() }
-				continue
-			}
+			entry := st.comp_scratch.at(i) or { panic(err) }
 			mut bytes := 0
 			mut err_code := 0
 			mut err_flag := false
@@ -920,63 +987,35 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 			written++
 		}
 
-		// 2. Fire due monotonic timers in non-decreasing (due_ns, seq) order.
+		// Fire due monotonic timers in non-decreasing (due_ns, seq) order.
 		now_ns := st.clock.now_ns()
 		mut has_next_due := false
 		mut next_due_ns := u64(0)
 		st.mtx.lock()
-		for written < out.len {
-			mut found := false
-			mut best_h := slots.Handle{}
-			mut best_due := u64(0)
-			mut best_seq := u64(0)
-			mut best_tok := u64(0)
-			mut it := st.timers.iter()
-			for item in it {
-				t := item.value
-				if t.due_ns <= now_ns {
-					if !found || t.due_ns < best_due
-						|| (t.due_ns == best_due && t.seq < best_seq) {
-						found = true
-						best_h = item.handle
-						best_due = t.due_ns
-						best_seq = t.seq
-						best_tok = t.token
-					}
-				}
-			}
-			if !found {
+		for written < local_limit {
+			first := st.timer_heap.first() or { break }
+			if first.due_ns > now_ns {
+				has_next_due = true
+				next_due_ns = first.due_ns
 				break
 			}
-			if _ := st.timers.remove(best_h) {
-			} else {
-				errors.destroy_error(err)
-			}
+			token := st.timers.remove(first.handle) or { panic(err) }
+			st.timer_heap.remove(first.handle)
 			out[written] = Event{
 				kind:  .timer
-				token: best_tok
+				token: token
 			}
 			written++
-		}
-		mut it_rem := st.timers.iter()
-		for item in it_rem {
-			t := item.value
-			if !has_next_due || t.due_ns < next_due_ns {
-				has_next_due = true
-				next_due_ns = t.due_ns
-			}
 		}
 		st.mtx.unlock()
 
-		// 2.5. Deliver a pending coalesced user wake before polling.
-		if written < out.len && stdatomic.compare_and_swap_u64(&st.user_wake_pending, 1, 0) {
-			out[written] = Event{
-				kind: .wake
-			}
-			written++
+		written = st.emit_user_wake(mut out, written, local_limit)
+		st.prefer_readiness = written == out.len
+		if written == out.len {
+			return written
 		}
 
-		// 3. Re-arm backend wake token and re-check all logical work before blocking poll (Dekker C2+C3).
+		// Re-arm backend wake token and re-check logical work before blocking poll (Dekker C2+C3).
 		mut timeout_ms := 0
 		if written == 0 {
 			if platform_is_wake_notified(&st.backend) {
@@ -993,7 +1032,7 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 				continue
 			}
 			st.mtx.lock()
-			has_pending_now := st.closed || st.comp_q_len > 0
+			has_pending_now := st.closed || st.comp_head.is_valid()
 			st.mtx.unlock()
 			if has_pending_now {
 				continue
@@ -1017,66 +1056,17 @@ pub fn (mut r Reactor) wait_into(mut ctx bctx.Context, mut out []Event) !int {
 			}
 		}
 
-		avail := out.len - written
-		n_ev := if avail > 0 { platform_epoll_wait(mut st.backend, timeout_ms, avail) } else { 0 }
+		n_ev := st.poll_readiness(timeout_ms, mut out, written, out.len - written)
 		if n_ev < 0 {
+			if written > 0 {
+				st.poll_error_pending = true
+				return written
+			}
 			return errors.new_literal(err_os_failure, .internal, 'reactor poll failed')
 		}
-		if n_ev > 0 {
-			mut saw_wake := false
-			for i := 0; i < n_ev; i++ {
-				if platform_event_at(&st.backend, i).is_wake {
-					saw_wake = true
-					break
-				}
-			}
-			if saw_wake {
-				st.wake_mtx.lock()
-				platform_drain_wake(mut st.backend)
-				st.wake_mtx.unlock()
-			}
-			mut wake_emitted := false
-			st.mtx.lock()
-			for i := 0; i < n_ev && written < out.len; i++ {
-				raw := platform_event_at(&st.backend, i)
-				if raw.is_wake {
-					if !wake_emitted
-						&& stdatomic.compare_and_swap_u64(&st.user_wake_pending, 1, 0) {
-						out[written] = Event{
-							kind: .wake
-						}
-						written++
-						wake_emitted = true
-					}
-					continue
-				}
-				idx := u32(raw.cookie >> 32)
-				gen := u32(raw.cookie & u64(0xffff_ffff))
-				if u64(idx) >= u64(st.max_regs) || gen == 0 {
-					continue
-				}
-				h := st.reg_handles.at(int(idx)) or {
-					unsafe { err.free() }
-					continue
-				}
-				if !h.is_valid() || h.generation() != gen {
-					continue
-				}
-				if entry := st.regs.get(h) {
-					out[written] = Event{
-						kind:       .readiness
-						token:      entry.token
-						readable:   raw.readable
-						writable:   raw.writable
-						hangup:     raw.hangup
-						error_flag: raw.error_flag
-					}
-					written++
-				}
-			}
-			st.mtx.unlock()
-		}
-
+		// A wake cookie or stale kernel entry alone doesn't spend the reserved turn.
+		st.prefer_readiness = reserve && written == local_limit && n_ev == 0
+		written = st.emit_user_wake(mut out, written + n_ev, out.len)
 		if written > 0 {
 			return written
 		}

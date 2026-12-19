@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "tasks-reactor"
-intent = "Verify Reactor configuration validation, monotonic ManualClock timer ordering, generational timer/registration stale-handle rejection, cross-thread wakeups without lost wakeups, context cancellation, bounded CompletionOp dispatch, and closed rejection in tasks.reactor."
+intent = "Verify explicit capacity bounds, monotonic timer ordering and cancellation, bounded FIFO completion dispatch, coalesced cross-thread wakeups and re-arming, closed/context/handle rejection, and Linux readiness fairness, batch sizing, half-close, and error handling in tasks.reactor."
 
 [use]
 profile = "tasks-api@1"
@@ -128,6 +128,63 @@ then.error_code = ""
 then.int_output = 371
 then.int_secondary = 372
 then.bool_output = true
+
+[cases.reactor-equal-deadlines-keep-submission-order-after-cancel]
+at = ["unit"]
+writes = []
+when.operation = "reactor_timer_tie_after_cancel"
+when.int_input = 10
+then.int_output = 2
+then.items = [2, 3]
+then.bool_output = true
+
+[cases.reactor-completion-cancel-preserves-fifo]
+at = ["unit"]
+writes = []
+when.operation = "reactor_completion_cancel_fifo"
+then.int_output = 3
+then.items = [1, 3, 4]
+then.bool_output = true
+
+[cases.reactor-linux-large-ready-batch]
+at = ["unit"]
+writes = []
+when.operation = "reactor_linux_batch"
+when.int_limit = 80
+then.int_output = 80
+then.int_secondary = 80
+
+[cases.reactor-linux-readiness-progress-with-full-local-output]
+at = ["unit"]
+writes = []
+when.operation = "reactor_linux_fairness"
+then.items = [1, 99, 2]
+
+[cases.reactor-linux-prior-events-survive-poll-failure]
+at = ["unit"]
+writes = []
+when.operation = "reactor_linux_poll_failure_after_completion"
+then.int_output = 2
+then.items = [1, 2]
+then.error_code = "30411"
+then.category = "internal"
+
+[cases.reactor-linux-half-close-is-not-full-hangup]
+at = ["unit"]
+writes = []
+when.operation = "reactor_linux_half_close"
+then.bool_output = true
+then.bool_secondary = false
+then.int_output = 1
+
+[cases.reactor-linux-close-registration-preserves-handle-on-error]
+at = ["unit"]
+writes = []
+when.operation = "reactor_linux_close_registration_error"
+then.error_code = "30411"
+then.category = "internal"
+then.bool_output = true
+then.bool_secondary = false
 
 [approval]
 behavior_ref = "dr2b:3bc4964a55b8"
