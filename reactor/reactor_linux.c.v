@@ -7,6 +7,7 @@ import time
 #include <sys/eventfd.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
 
 @[typedef]
 union C.epoll_data_t {
@@ -32,7 +33,6 @@ fn C.write(fd i32, buf voidptr, count uint) int
 fn C.close(fd i32) i32
 
 const wake_cookie = u64(0xffff_ffff) << 32
-const max_epoll_batch = 64
 
 struct PlatformBackend {
 mut:
@@ -53,7 +53,13 @@ fn platform_capabilities() BackendCapabilities {
 	}
 }
 
-fn platform_init(mut pb PlatformBackend) int {
+fn platform_poll_capacity_valid(max_regs int) bool {
+	// Linux rejects maxevents larger than INT_MAX / sizeof(struct epoll_event).
+	return max_regs < max_i32 / int(sizeof(C.epoll_event))
+}
+
+fn platform_init(mut pb PlatformBackend, max_regs int) int {
+	events_cap := max_regs + 1 // One kernel entry per registration, plus eventfd.
 	ep := int(C.epoll_create1(i32(C.EPOLL_CLOEXEC)))
 	if ep < 0 {
 		return -1
@@ -72,7 +78,7 @@ fn platform_init(mut pb PlatformBackend) int {
 		C.close(i32(ep))
 		return -1
 	}
-	buf := unsafe { &C.epoll_event(malloc_noscan(max_epoll_batch * int(sizeof(C.epoll_event)))) }
+	buf := unsafe { &C.epoll_event(malloc_noscan(events_cap * int(sizeof(C.epoll_event)))) }
 	if buf == unsafe { nil } {
 		C.close(i32(ev))
 		C.close(i32(ep))
@@ -81,7 +87,7 @@ fn platform_init(mut pb PlatformBackend) int {
 	pb.epfd = ep
 	pb.evfd = ev
 	pb.events_buf = buf
-	pb.events_cap = max_epoll_batch
+	pb.events_cap = events_cap
 	stdatomic.store_u64(&pb.wake_notified, 0)
 	stdatomic.store_u64(&pb.wake_syscalls, 0)
 	return 0
@@ -133,7 +139,12 @@ fn platform_modify_fd(mut pb PlatformBackend, fd int, interest Interest, cookie 
 fn platform_deregister_fd(mut pb PlatformBackend, fd int) int {
 	if C.epoll_ctl(i32(pb.epfd), i32(C.EPOLL_CTL_DEL), i32(fd), unsafe { nil }) < 0 {
 		err_no := C.errno
-		if err_no == C.ENOENT || err_no == C.EBADF {
+		if err_no == C.ENOENT {
+			return 0
+		}
+		if err_no == C.EBADF && C.fcntl(i32(pb.epfd), i32(C.F_GETFD)) >= 0
+			&& C.fcntl(i32(fd), i32(C.F_GETFD)) < 0 && C.errno == C.EBADF {
+			// The watched descriptor is already closed, not the backend.
 			return 0
 		}
 		return -1
@@ -218,15 +229,6 @@ fn platform_drain_wake(mut pb PlatformBackend) {
 	stdatomic.store_u64(&pb.wake_notified, 0)
 }
 
-struct RawPollEvent {
-	cookie     u64
-	is_wake    bool
-	readable   bool
-	writable   bool
-	hangup     bool
-	error_flag bool
-}
-
 fn platform_epoll_wait(mut pb PlatformBackend, timeout_ms int, max_events int) int {
 	n_req := if max_events > pb.events_cap { pb.events_cap } else { max_events }
 	if n_req <= 0 {
@@ -264,11 +266,11 @@ fn platform_event_at(pb &PlatformBackend, idx int) RawPollEvent {
 		}
 	}
 	return RawPollEvent{
-		cookie:     cookie
-		is_wake:    false
-		readable:   (ev.events & u32(C.EPOLLIN)) != 0
-		writable:   (ev.events & u32(C.EPOLLOUT)) != 0
-		hangup:     (ev.events & (u32(C.EPOLLHUP) | u32(C.EPOLLRDHUP))) != 0
-		error_flag: (ev.events & u32(C.EPOLLERR)) != 0
+		cookie:      cookie
+		readable:    (ev.events & u32(C.EPOLLIN)) != 0
+		writable:    (ev.events & u32(C.EPOLLOUT)) != 0
+		read_hangup: (ev.events & u32(C.EPOLLRDHUP)) != 0
+		hangup:      (ev.events & u32(C.EPOLLHUP)) != 0
+		error_flag:  (ev.events & u32(C.EPOLLERR)) != 0
 	}
 }

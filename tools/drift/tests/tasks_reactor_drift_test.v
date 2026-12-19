@@ -8,6 +8,24 @@ import base.errors
 import time
 import x.json2
 
+$if linux {
+	#include <sys/socket.h>
+	#include <sys/epoll.h>
+	#include <sys/eventfd.h>
+	#include <unistd.h>
+	#include <fcntl.h>
+	struct C.epoll_event {}
+
+	fn C.socketpair(domain i32, kind i32, protocol i32, fds &i32) i32
+	fn C.shutdown(fd i32, how i32) i32
+	fn C.epoll_create1(flags i32) i32
+	fn C.epoll_wait(epfd i32, events &C.epoll_event, maxevents i32, timeout i32) i32
+	fn C.eventfd(initval u32, flags i32) i32
+	fn C.close(fd i32) i32
+	fn C.dup(fd i32) i32
+	fn C.dup2(old_fd i32, new_fd i32) i32
+}
+
 fn decode_reactor_samples(any_val json2.Any) ![]int {
 	arr := any_val as []json2.Any
 	mut out := []int{cap: arr.len}
@@ -62,6 +80,251 @@ fn drift_rearm_timer_worker(arg_in &DriftRearmArg) {
 	_ = arg.r.after(u64(1 * time.millisecond), arg.token) or {
 		errors.destroy_error(err)
 		return
+	}
+}
+
+fn drift_linux_batch(limit int) !(int, int) {
+	$if linux {
+		mut r := reactor.new_reactor(reactor.ReactorConfig{
+			max_registrations: limit
+			max_timers:        1
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		mut fds := []i32{cap: limit}
+		mut seen := []bool{len: limit}
+		mut evs := []reactor.Event{len: limit}
+		defer {
+			r.destroy()
+			for fd in fds {
+				C.close(fd)
+			}
+			unsafe {
+				fds.free()
+				seen.free()
+				evs.free()
+			}
+		}
+		for i in 0 .. limit {
+			fd := C.eventfd(1, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+			if fd < 0 {
+				return error('eventfd fixture failed')
+			}
+			fds << fd
+			_ = r.register_fd(int(fd), reactor.Interest{ readable: true }, u64(i))!
+		}
+		mut root := bctx.background()
+		mut bounded, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		defer {
+			cancel.close()
+			bounded.destroy()
+		}
+		n := r.wait_into(mut bounded, mut evs)!
+		mut distinct := 0
+		for i in 0 .. n {
+			ev := evs[i]
+			if ev.kind == .readiness && ev.readable && ev.token < u64(limit)
+				&& !seen[int(ev.token)] {
+				seen[int(ev.token)] = true
+				distinct++
+			}
+		}
+		return n, distinct
+	} $else {
+		return error('Linux epoll fixture required')
+	}
+}
+
+fn drift_linux_socket_case(op string, mut items []json2.Any) !(bool, bool, int) {
+	$if linux {
+		mut pair := [2]i32{}
+		if C.socketpair(i32(C.AF_UNIX), i32(C.SOCK_STREAM | C.SOCK_CLOEXEC), 0, &pair[0]) != 0 {
+			return error('socketpair fixture failed')
+		}
+		defer {
+			C.close(pair[0])
+			C.close(pair[1])
+		}
+		mut r := reactor.new_reactor(reactor.ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   2
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		defer {
+			r.destroy()
+		}
+		_ = r.register_fd(int(pair[0]), reactor.Interest{ readable: true }, 99)!
+		if C.shutdown(pair[1], i32(C.SHUT_WR)) != 0 {
+			return error('shutdown fixture failed')
+		}
+		mut root := bctx.background()
+		mut bounded, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		mut evs := []reactor.Event{len: 1}
+		defer {
+			cancel.close()
+			bounded.destroy()
+			unsafe { evs.free() }
+		}
+		if op == 'reactor_linux_fairness' {
+			for _ in 0 .. 2 {
+				_ = r.try_submit(reactor.CompletionOp{ work: drift_comp_ok })!
+			}
+			for _ in 0 .. 3 {
+				_ = r.wait_into(mut bounded, mut evs)!
+				ev := evs[0]
+				value := match ev.kind {
+					.completion { i64(ev.completion_id) }
+					.readiness { i64(ev.token) }
+					else { i64(-1) }
+				}
+				items << json2.Any(value)
+			}
+			return false, false, 0
+		}
+		n := r.wait_into(mut bounded, mut evs)!
+		return evs[0].read_hangup, evs[0].hangup, n
+	} $else {
+		return error('Linux epoll fixture required')
+	}
+}
+
+struct DriftBackendError {
+	code     int
+	category string
+}
+
+fn capture_backend_error(err IError) DriftBackendError {
+	obs := DriftBackendError{
+		code:     errors.code_of(err)
+		category: errors.code_name(errors.category_of(err))
+	}
+	errors.destroy_error(err)
+	return obs
+}
+
+fn drift_linux_poll_failure(mut items []json2.Any) !(int, DriftBackendError) {
+	$if linux {
+		// In this isolated test, reserve and release the slot for the constructor's
+		// epoll fd, then verify it identifies an epoll instance before replacing it.
+		epfd := C.epoll_create1(i32(C.EPOLL_CLOEXEC))
+		if epfd < 0 || C.close(epfd) != 0 {
+			return error('reserve epoll fd fixture failed')
+		}
+		mut r := reactor.new_reactor(reactor.ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   2
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		defer {
+			r.destroy()
+		}
+		mut raw := C.epoll_event{}
+		if C.epoll_wait(epfd, &raw, 1, 0) != 0 {
+			return error('reserved fd was not the reactor epoll fd')
+		}
+		saved := C.dup(epfd)
+		if saved < 0 {
+			return error('duplicate epoll fd fixture failed')
+		}
+		defer {
+			C.close(saved)
+		}
+		replacement := C.eventfd(0, i32(C.EFD_CLOEXEC | C.EFD_NONBLOCK))
+		if replacement < 0 {
+			return error('replacement eventfd fixture failed')
+		}
+		defer {
+			C.close(replacement)
+		}
+		for _ in 0 .. 2 {
+			_ = r.try_submit(reactor.CompletionOp{ work: drift_comp_ok })!
+		}
+
+		mut root := bctx.background()
+		mut bounded, mut cancel := bctx.with_timeout_bounded(mut root, time.second, 2, 2)!
+		mut evs := []reactor.Event{len: 3}
+		defer {
+			cancel.close()
+			bounded.destroy()
+			unsafe { evs.free() }
+		}
+		if C.dup2(replacement, epfd) != epfd {
+			return error('replace epoll fd fixture failed')
+		}
+		n := r.wait_into(mut bounded, mut evs) or {
+			assert C.dup2(saved, epfd) == epfd
+			return err
+		}
+		if C.dup2(saved, epfd) != epfd {
+			return error('restore epoll fd fixture failed')
+		}
+		for i in 0 .. n {
+			items << json2.Any(i64(evs[i].completion_id))
+		}
+		if _ := r.wait_into(mut bounded, mut evs) {
+			return n, DriftBackendError{}
+		} else {
+			return n, capture_backend_error(err)
+		}
+	} $else {
+		return error('Linux epoll fixture required')
+	}
+}
+
+fn drift_linux_close_failure() !(DriftBackendError, bool, bool) {
+	$if linux {
+		mut pair := [2]i32{}
+		if C.socketpair(i32(C.AF_UNIX), i32(C.SOCK_STREAM | C.SOCK_CLOEXEC), 0, &pair[0]) != 0 {
+			return error('socketpair fixture failed')
+		}
+		defer {
+			C.close(pair[0])
+			C.close(pair[1])
+		}
+		mut r := reactor.new_reactor(reactor.ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		defer {
+			r.destroy()
+		}
+		mut reg := r.register_fd(int(pair[0]), reactor.Interest{ readable: true }, 99)!
+		saved := C.dup(pair[0])
+		if saved < 0 {
+			return error('duplicate watched fd fixture failed')
+		}
+		defer {
+			C.close(saved)
+		}
+		unpollable := C.open(c'/dev/null', i32(C.O_RDONLY | C.O_CLOEXEC))
+		if unpollable < 0 {
+			return error('open unpollable fd fixture failed')
+		}
+		defer {
+			C.close(unpollable)
+		}
+		// Keep the watched description alive while forcing EPERM on EPOLL_CTL_DEL.
+		if C.dup2(unpollable, pair[0]) != pair[0] {
+			return error('replace watched fd fixture failed')
+		}
+		mut failure := DriftBackendError{}
+		r.close_registration(mut reg) or { failure = capture_backend_error(err) }
+		valid_after_error := reg.is_valid()
+		if C.dup2(saved, pair[0]) != pair[0] {
+			return error('restore watched fd fixture failed')
+		}
+		r.close_registration(mut reg)!
+		return failure, valid_after_error, reg.is_valid()
+	} $else {
+		return error('Linux epoll fixture required')
 	}
 }
 
@@ -481,6 +744,96 @@ fn run_reactor_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			bool_out = got_comp && got_timer
 		}
+		'reactor_timer_tie_after_cancel' {
+			delay := u64(ctx.when_int(case_id, 'int_input')!)
+			wall := bclock.new_timestamp(0, 0, 0, .utc_z, 0, .manual)!
+			mut mc := bclock.new_manual_clock(wall, 0)!
+			defer {
+				mc.destroy()
+			}
+			src := mc.monotonic_source()!
+			mut r := reactor.new_reactor(reactor.ReactorConfig{
+				max_registrations: 1
+				max_timers:        2
+				max_completions:   1
+				poll_step:         time.millisecond
+				clock:             src
+			})!
+			mut evs := []reactor.Event{len: 3}
+			defer {
+				r.destroy()
+				unsafe { evs.free() }
+			}
+			first := r.after(delay, 1)!
+			_ = r.after(delay, 2)!
+			bool_out = r.cancel_timer(first)!
+			_ = r.after(delay, 3)!
+			mc.advance(delay)!
+			mut bg := bctx.background_with_clock(src)!
+			int_out = i64(r.wait_into(mut bg, mut evs)!)
+			items_out = []json2.Any{cap: int(int_out)}
+			for i in 0 .. int(int_out) {
+				items_out << json2.Any(i64(evs[i].token))
+			}
+		}
+		'reactor_completion_cancel_fifo' {
+			mut r := reactor.new_reactor(reactor.ReactorConfig{
+				max_registrations: 1
+				max_timers:        1
+				max_completions:   3
+				poll_step:         time.millisecond
+				clock:             bctx.system_monotonic_source()
+			})!
+			mut evs := []reactor.Event{len: 4}
+			defer {
+				r.destroy()
+				unsafe { evs.free() }
+			}
+			op_desc := reactor.CompletionOp{ work: drift_comp_ok }
+			_ = r.try_submit(op_desc)!
+			canceled := r.try_submit(op_desc)!
+			_ = r.try_submit(op_desc)!
+			bool_out = r.cancel_completion(canceled)!
+			_ = r.try_submit(op_desc)!
+			mut bg := bctx.background()
+			int_out = i64(r.wait_into(mut bg, mut evs)!)
+			items_out = []json2.Any{cap: int(int_out)}
+			for i in 0 .. int(int_out) {
+				items_out << json2.Any(i64(evs[i].completion_id))
+			}
+		}
+		'reactor_linux_batch' {
+			limit := ctx.when_int(case_id, 'int_limit')!
+			if limit < 1 || limit > max_i32 {
+				return error('eventfd fixture count out of range')
+			}
+			n, distinct := drift_linux_batch(int(limit))!
+			int_out = i64(n)
+			int_sec = i64(distinct)
+		}
+		'reactor_linux_fairness', 'reactor_linux_half_close' {
+			if op == 'reactor_linux_fairness' {
+				items_out = []json2.Any{cap: 3}
+			}
+			read_hangup, hangup, n := drift_linux_socket_case(op, mut items_out)!
+			bool_out = read_hangup
+			bool_sec = hangup
+			int_out = i64(n)
+		}
+		'reactor_linux_poll_failure_after_completion' {
+			items_out = []json2.Any{cap: 3}
+			n, failure := drift_linux_poll_failure(mut items_out)!
+			int_out = i64(n)
+			err_code = '${failure.code}'
+			category = failure.category
+		}
+		'reactor_linux_close_registration_error' {
+			failure, valid_after_error, valid_after_retry := drift_linux_close_failure()!
+			err_code = '${failure.code}'
+			category = failure.category
+			bool_out = valid_after_error
+			bool_sec = valid_after_retry
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -516,7 +869,11 @@ fn run_reactor_case(mut ctx drift_v.DriftContext, case_id string) ! {
 }
 
 fn test_tasks_reactor_contract() ! {
-	cases := [
+	mut cases := []string{cap: 19}
+	defer {
+		unsafe { cases.free() }
+	}
+	portable_cases := [
 		'reactor-zero-value-uninitialized-rejected',
 		'reactor-monotonic-timers-fire-in-due-order',
 		'reactor-timer-unaffected-by-wall-clock-jump',
@@ -529,7 +886,19 @@ fn test_tasks_reactor_contract() ! {
 		'reactor-close-rejects-subsequent-operations',
 		'reactor-wake-burst-coalesced-single-delivery',
 		'reactor-rearm-delivers-post-wake-completion-and-timer',
-	]
+		'reactor-equal-deadlines-keep-submission-order-after-cancel',
+		'reactor-completion-cancel-preserves-fifo',
+	]!
+	for case_id in portable_cases {
+		cases << case_id
+	}
+	$if linux {
+		cases << 'reactor-linux-large-ready-batch'
+		cases << 'reactor-linux-readiness-progress-with-full-local-output'
+		cases << 'reactor-linux-prior-events-survive-poll-failure'
+		cases << 'reactor-linux-half-close-is-not-full-hangup'
+		cases << 'reactor-linux-close-registration-preserves-handle-on-error'
+	}
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'tasks-reactor'
 		test:     'tools.drift.tests.tasks_reactor_drift_test#test_tasks_reactor_contract'

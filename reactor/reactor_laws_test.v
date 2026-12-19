@@ -28,6 +28,266 @@ fn law_make_manual_clock(mono_ns u64) bclock.ManualClock {
 	return bclock.new_manual_clock(wall, mono_ns) or { panic(err) }
 }
 
+fn scan_timer_baseline_visits(capacity int) u64 {
+	mut live := []bool{len: capacity}
+	defer {
+		unsafe { live.free() }
+	}
+	live[capacity - 1] = true
+	mut visits := u64(0)
+	// Historical wait_into scanned every slot once per pop, then for no due
+	// timer and again for the next deadline. Model that tick with one due timer.
+	for {
+		mut found := -1
+		for i, occupied in live {
+			visits++
+			if occupied {
+				found = i
+			}
+		}
+		if found < 0 {
+			break
+		}
+		live[found] = false
+	}
+	for _ in live {
+		visits++
+	}
+	return visits
+}
+
+fn test_law_timer_tick_node_visits_do_not_scale_with_capacity() ! {
+	mut mc := law_make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source()!
+	mut ctx := bctx.background_with_clock(src)!
+	mut out := []Event{len: 2}
+	defer {
+		unsafe { out.free() }
+	}
+	capacities := [1, 50_000]!
+	for capacity in capacities {
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        capacity
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             src
+		})!
+		defer {
+			r.destroy()
+		}
+		_ = r.after(0, 33)!
+		before := r.state.timer_heap.node_visits
+		index_reads := r.state.timer_heap.index_reads
+		n := r.wait_into(mut ctx, mut out)!
+		assert n == 1 && out[0].kind == .timer && out[0].token == 33
+		assert r.state.timer_heap.node_visits - before == 2
+		assert r.state.timer_heap.index_reads - index_reads == 1
+	}
+	assert scan_timer_baseline_visits(50_000) == 150_000
+}
+
+struct ChurnTimer {
+	handle TimerHandle
+	due_ns u64
+	token  u64
+mut:
+	live bool
+}
+
+fn assert_timer_canceled(mut r Reactor, h TimerHandle, expected bool) {
+	canceled := r.cancel_timer(h) or { panic(err) }
+	assert canceled == expected
+}
+
+fn test_law_timer_heap_matches_scan_oracle_under_churn() ! {
+	capacity := 32
+	mut mc := law_make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source() or { panic(err) }
+	mut ctx := bctx.background_with_clock(src)!
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        capacity
+		max_completions:   1
+		poll_step:         time.millisecond
+		clock:             src
+	})!
+	mut model := []ChurnTimer{len: capacity}
+	mut out := []Event{len: 3}
+	defer {
+		r.destroy()
+		unsafe {
+			model.free()
+			out.free()
+		}
+	}
+	mut rng := u64(0xa11c_e781_8420_91b3)
+	mut live := 0
+	mut canceled := 0
+	mut fired := 0
+	mut ties := 0
+	mut partial := 0
+	for step in 0 .. 1_200 {
+		draw, next_rng := sm64(rng)
+		rng = next_rng
+		action := draw % 12
+		if action < 7 && live < capacity {
+			mut i := 0
+			for model[i].live {
+				i++
+			}
+			delay := (draw >> 8) % 5
+			token := u64(step + 1)
+			h := r.after(delay, token)!
+			model[i] = ChurnTimer{
+				handle: h
+				due_ns: src.now_ns() + delay
+				token:  token
+				live:   true
+			}
+			live++
+		} else if action < 10 && live > 0 {
+			mut i := int((draw >> 8) % u64(capacity))
+			for !model[i].live {
+				i = (i + 1) % capacity
+			}
+			h := model[i].handle
+			assert_timer_canceled(mut r, h, true)
+			assert_timer_canceled(mut r, h, false)
+			assert r.state.timer_heap.slot_index(int(h.slot_handle.index())).position == 0
+			model[i].live = false
+			live--
+			canceled++
+		} else {
+			mc.advance(1 + (draw >> 8) % 3)!
+			now := src.now_ns()
+			r.wake()!
+			n := r.wait_into(mut ctx, mut out)!
+			mut expected := 0
+			mut previous_due := max_u64
+			for {
+				mut best := -1
+				for i, t in model {
+					if t.live && t.due_ns <= now
+						&& (best < 0 || t.due_ns < model[best].due_ns
+							|| (t.due_ns == model[best].due_ns && t.token < model[best].token)) {
+						best = i
+					}
+				}
+				if best < 0 {
+					break
+				}
+				if expected == out.len {
+					partial++
+					break
+				}
+				assert expected < n && out[expected].kind == .timer
+				assert out[expected].token == model[best].token
+				if previous_due == model[best].due_ns {
+					ties++
+				}
+				previous_due = model[best].due_ns
+				model[best].live = false
+				live--
+				fired++
+				expected++
+			}
+			if expected == out.len {
+				assert n == expected
+			} else {
+				assert n == expected + 1 && out[expected].kind == .wake
+			}
+		}
+		assert r.state.timer_heap.len == live
+	}
+	assert canceled > 100 && fired > 100 && ties > 0 && partial > 0
+}
+
+fn test_law_dense_timer_updates_have_logarithmic_node_budget() ! {
+	capacity := 512
+	mut mc := law_make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source()!
+	mut ctx := bctx.background_with_clock(src)!
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        capacity
+		max_completions:   1
+		poll_step:         time.millisecond
+		clock:             src
+	})!
+	mut out := []Event{len: 1}
+	defer {
+		r.destroy()
+		unsafe { out.free() }
+	}
+	for i in 1 .. capacity {
+		_ = r.after(u64(i), u64(i))!
+	}
+	before_insertion := r.state.timer_heap.node_visits
+	minimum := r.after(0, 0)!
+	assert r.state.timer_heap.node_visits - before_insertion == 9
+
+	before_cancel := r.state.timer_heap.node_visits
+	before_index := r.state.timer_heap.index_reads
+	assert_timer_canceled(mut r, minimum, true)
+	assert r.state.timer_heap.node_visits - before_cancel <= 1 + 2 * 8
+	assert r.state.timer_heap.index_reads - before_index == 1
+
+	_ = r.after(0, 0)!
+	before_pop := r.state.timer_heap.node_visits
+	n := r.wait_into(mut ctx, mut out)!
+	visits := r.state.timer_heap.node_visits - before_pop
+	assert n == 1 && out[0].kind == .timer && out[0].token == 0
+	assert visits > 2 && visits <= 2 + 2 * 8
+}
+
+fn test_law_cancel_repairs_heap_when_replacement_precedes_parent() ! {
+	mut mc := law_make_manual_clock(0)
+	defer {
+		mc.destroy()
+	}
+	src := mc.monotonic_source()!
+	mut ctx := bctx.background_with_clock(src)!
+	mut r := new_reactor(ReactorConfig{
+		max_registrations: 1
+		max_timers:        7
+		max_completions:   1
+		poll_step:         time.millisecond
+		clock:             src
+	})!
+	mut out := []Event{len: 7}
+	defer {
+		r.destroy()
+		unsafe { out.free() }
+	}
+	// Removing 7 moves 4 below its larger parent 6 unless the heap sifts up.
+	deadlines := [u64(1), 6, 2, 7, 8, 3, 4]!
+	mut target := TimerHandle{}
+	for due in deadlines {
+		h := r.after(due, due)!
+		if due == 7 {
+			target = h
+		}
+	}
+	assert_timer_canceled(mut r, target, true)
+	mc.advance(8)!
+	n := r.wait_into(mut ctx, mut out)!
+	expected := [u64(1), 2, 3, 4, 6, 8]!
+	assert n == expected.len
+	for i, token in expected {
+		assert out[i].kind == .timer && out[i].token == token
+	}
+}
+
 fn test_law_monotonic_timer_firing_order_oracle() {
 	seed := u64(0x51a9_0011_2233_4455)
 	mut rng := seed

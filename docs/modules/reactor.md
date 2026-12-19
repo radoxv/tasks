@@ -1,7 +1,7 @@
 # Module `tasks.reactor`
 
 Import: `import tasks.reactor`
-Source: `reactor/reactor.v`, `reactor/reactor_linux.c.v`, `reactor/reactor_default.c.v`
+Source: `reactor/reactor.v`, `reactor/timer_heap.v`, `reactor/reactor_linux.c.v`, `reactor/reactor_default.c.v`
 Error codes: `30400..30499`
 Runtime dependencies: `collections.slots`, `memory`, `base.errors`, `base.context`, `sync`, `sync.stdatomic`, `time`.
 
@@ -21,16 +21,19 @@ wakeup, and bounded completion event loop:
   `deregister()` or `cancel_timer()` are deterministically discarded.
 - **Monotonic timers with clock-domain checking:** driven by `cfg.clock`
   (`MonotonicClockRef`); `wait_into` rejects contexts on a mismatched clock
-  domain (`err_clock_domain_mismatch`).
+  domain (`err_clock_domain_mismatch`). The preallocated indexed timer heap
+  peeks in O(1) and inserts, cancels, or pops in O(log N) for N live timers.
+  Equal deadlines fire in submission order; cancellation removes the node.
 - **Bounded `CompletionOp`:** executes on the `wait_into` thread and tags each
   delivered `Event` with its unique `completion_id` (`native_io_uring` honestly
-  reports `false`).
+  reports `false`). Work is dequeued FIFO. Canceling queued work unlinks it in
+  O(1) without reordering survivors.
 
 ## Error Codes
 
 | Constant | Code | `base.errors.Code` | Trigger |
 |---|---|---|---|
-| `err_invalid_config` | `30401` | `.invalid_input` | Non-positive capacities, `poll_step <= 0`, or invalid `MonotonicClockRef` |
+| `err_invalid_config` | `30401` | `.invalid_input` | Non-positive or out-of-range capacities, `poll_step <= 0`, or invalid `MonotonicClockRef` |
 | `err_uninitialized` | `30402` | `.invalid_input` | Operation on zero-value or destroyed `Reactor` |
 | `err_closed` | `30403` | `.closed` | Operation on closed `Reactor` |
 | `err_canceled` | `30404` | `.canceled` | `wait_into` canceled via `ctx` |
@@ -87,6 +90,7 @@ pub:
 	completion_id         u64 // matches CompletionHandle.id() when kind == .completion
 	readable              bool
 	writable              bool
+	read_hangup           bool // Linux EPOLLRDHUP: peer closed its write direction
 	hangup                bool
 	error_flag            bool
 	completion_bytes      int
@@ -123,7 +127,7 @@ mutex-synchronized and safe from other threads while `Reactor` is alive.
 - `(mut r Reactor) register_fd(fd int, interest Interest, token u64) !Registration`
 - `(mut r Reactor) modify_fd(reg Registration, interest Interest) !`
 - `(mut r Reactor) deregister(mut reg Registration) !`
-- `(mut r Reactor) close_registration(mut reg Registration)` (idempotent)
+- `(mut r Reactor) close_registration(mut reg Registration) !` (idempotent; preserves `reg` on error)
 - `(mut r Reactor) after(delay_ns u64, token u64) !TimerHandle`
 - `(mut r Reactor) cancel_timer(h TimerHandle) !bool`
 - `(mut r Reactor) try_submit(op CompletionOp) !CompletionHandle` (non-blocking)
@@ -138,7 +142,7 @@ mutex-synchronized and safe from other threads while `Reactor` is alive.
 
 1. **Single-waiter, coalesced wakeups & fd-close quiescence:** Only one
    `wait_into()` runs at a time (`err_busy` on concurrent entry). Producers
-   publish logical work (`comp_q_len`, timers, `user_wake_pending`, context
+   publish logical work (queued completions, timers, `user_wake_pending`, context
    cancellation, or `closed`) followed by a `seq_cst` `wake_seq` increment, then
    coalesce redundant OS `eventfd` writes / semaphore posts via atomic
    `wake_notified` (published only after the backend write succeeds under
@@ -153,11 +157,37 @@ mutex-synchronized and safe from other threads while `Reactor` is alive.
    level-triggered; deregistering removes the fd via `EPOLL_CTL_DEL` and
    increments/retires the generation so any stale event already in kernel
    batches is discarded. `u64(0xffff_ffff) << 32` is reserved for the wake fd.
+   Linux preallocates `max_registrations + 1` kernel entries (including the
+   wake fd), subject to the kernel `epoll_wait` limit; caller output bounds
+   each poll. The fd is borrowed: deregister before closing or replacing it.
+   `close_registration()` also accepts empty or stale same-reactor handles.
+   Linux retires a registration if the watched fd is already closed and still
+   invalid. Do not retry after the fd number has been reused; an open duplicate
+   can keep a closed fd's kernel watch alive until the duplicate is closed.
+   Other OS deletion failures leave the live registration and handle unchanged;
+   foreign handles return `err_store_mismatch`.
+   `read_hangup` and `hangup` report `EPOLLRDHUP` and `EPOLLHUP` independently.
+   Use `read_hangup` (and read through EOF) for peer write shutdown; on TCP
+   even a peer `close()` need not produce `EPOLLHUP`. Unread bytes may remain,
+   and the local write side can still be usable.
 3. **Completion identity & buffer pinning:** `Event.completion_id` uniquely
    identifies the completed `CompletionHandle.id()` even when multiple ops
    share the same `token`. Callers keep `[buf_ptr .. buf_ptr + buf_len)` and
    `user_data` live until that `.completion` event, `cancel_completion() ==
    true`, or last-handle `Reactor.destroy()`.
+   If polling fails after writing events, `wait_into()` returns their count
+   and reports `err_os_failure` on the next open, non-canceled, valid wait,
+   without dequeuing new work on that error return.
 4. **Clock-domain honesty:** `wait_into()` rejects `ctx` from a different clock
    domain (`err_clock_domain_mismatch`). On `ManualClock`, timers fire
    deterministically on `advance()` + `wait_into()` without wall-clock jumps.
+5. **Readiness under a full local batch:** If completions, timers or a wake
+   fill the output without readiness, the next wait with live registrations
+   reserves room for readiness. With a single output slot it probes
+   non-blockingly before taking local work; with multiple slots it polls
+   after completion callbacks and leaves a local slot for an already due timer.
+   A delivered readiness event gives the following wait local-first priority
+   again. Wake or stale kernel entries can delay the readiness turn but do not
+   spend it. A reserved slot can go unused when nothing is ready. This does
+   not give separate fairness guarantees between
+   completions, timers, and user wakes.
