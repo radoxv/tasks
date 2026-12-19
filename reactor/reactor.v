@@ -789,9 +789,8 @@ fn wake_state(st_ptr &ReactorState, is_user bool) ! {
 	}
 	stdatomic.add_u64(&st.wake_seq, 1)
 	if platform_wake(mut st.backend) < 0 {
-		if is_user {
-			stdatomic.store_u64(&st.user_wake_pending, 0)
-		}
+		// Preserve shared user_wake_pending: another concurrent fast-path producer may
+		// have already linearized an accepted wake into this bit, and wake_notified stays 0.
 		return errors.new_literal(err_os_failure, .internal, 'reactor wake failed')
 	}
 }
