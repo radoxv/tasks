@@ -98,7 +98,7 @@ fn collect_all_fail_fn(mut _ bctx.Context, _ voidptr) ! {
 }
 
 fn test_scope_zero_value_and_validation() {
-	assert version == '0.3.1'
+	assert version == '0.3.2'
 	mut zero := Scope{}
 	assert zero.is_done()
 	assert zero.cause_code() == err_uninitialized
