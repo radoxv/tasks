@@ -728,3 +728,64 @@ fn test_law_wakeup_terminal_publish_after_last_wake_tsan() {
 	assert wakes_sent == 1
 	assert wakes_rx >= 2
 }
+
+fn test_law_wake_slow_path_os_error_preserves_pending_wake() {
+	$if linux {
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 2
+			max_timers:        4
+			max_completions:   8
+			poll_step:         50 * time.millisecond
+			clock:             bctx.system_monotonic_source()
+		}) or { panic(err) }
+		defer {
+			r.destroy()
+		}
+
+		// Producer A accepts a user wake (user_wake_pending = 1, wake_notified = 1).
+		r.wake() or { panic(err) }
+		assert stdatomic.load_u64(&r.state.user_wake_pending) == 1
+
+		// Waiter drains backend wake token (wake_notified -> 0) before consuming user_wake_pending.
+		r.state.wake_mtx.lock()
+		platform_drain_wake(mut r.state.backend)
+		r.state.wake_mtx.unlock()
+		assert !platform_is_wake_notified(&r.state.backend)
+		assert stdatomic.load_u64(&r.state.user_wake_pending) == 1
+
+		// Producer B enters slow path and hits a hard backend write error: must return
+		// err_os_failure without clearing A's already-accepted user_wake_pending bit.
+		orig_evfd := r.state.backend.evfd
+		r.state.backend.evfd = -1
+		mut got_os_err := false
+		if _ := r.wake() {
+			assert false, 'expected err_os_failure with injected invalid evfd'
+		} else {
+			got_os_err = errors.code_of(err) == err_os_failure
+			errors.destroy_error(err)
+		}
+		r.state.backend.evfd = orig_evfd
+
+		assert got_os_err
+		assert !platform_is_wake_notified(&r.state.backend)
+		assert stdatomic.load_u64(&r.state.user_wake_pending) == 1
+
+		// Previously accepted wake A must still be delivered promptly on wait_into.
+		mut root := bctx.background()
+		mut sub, mut cancel := bctx.with_timeout_bounded(mut root, 1 * time.second, 4, 4) or {
+			panic(err)
+		}
+		mut out := []Event{len: 4}
+		n := r.wait_into(mut sub, mut out) or { panic(err) }
+		assert n == 1 && out[0].kind == .wake
+
+		// Subsequent normal wake must still re-arm and deliver cleanly.
+		r.wake() or { panic(err) }
+		n2 := r.wait_into(mut sub, mut out) or { panic(err) }
+		assert n2 == 1 && out[0].kind == .wake
+
+		unsafe { out.free() }
+		cancel.close()
+		sub.destroy()
+	}
+}

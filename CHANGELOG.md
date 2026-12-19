@@ -4,6 +4,7 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- `tasks.reactor`: stop clearing the shared `user_wake_pending` coalescing bit on slow-path `platform_wake` OS errors (`reactor.v`), preserving previously accepted wakes from concurrent fast-path producers, with deterministic Linux fault-injection regression test `test_law_wake_slow_path_os_error_preserves_pending_wake`.
 - `tasks.reactor` (tests): eliminate spurious `err_deadline_exceeded` (`30405`) race in `test_law_wakeup_coalescing_100k_burst_tsan` by publishing producer completion state before emitting an explicit terminal `wake()`, recording producer errors, draining residual wakes before verifying independent post-burst backend re-arming, and adding a bounded barrier regression test (`test_law_wakeup_terminal_publish_after_last_wake_tsan`).
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
 - Bump `tools/drift/cli-version` to `0.16.2` and enable `vlint 0.3.5` (74 rules: `build-prod-lto-perf`, `mem-unsafe-mut-alias-hazard`).
