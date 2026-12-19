@@ -361,18 +361,38 @@ fn test_law_wakeup_coalescing_fsm_oracle() {
 
 struct BurstStressArg {
 mut:
-	r            &Reactor = unsafe { nil }
-	wakes_sent   u64
-	comps_sent   u64
-	comps_target u64
-	done_flag    u64
+	r              &Reactor = unsafe { nil }
+	wakes_sent     u64
+	wake_producers u64
+	wake_errors    u64
+	first_wake_err u64
+	comps_sent     u64
+	comps_done     u64
+	comp_errors    u64
+	first_comp_err u64
+	stop_flag      u64
 }
 
 fn burst_wake_producer(arg_in &BurstStressArg, n_wakes int) {
 	mut arg := unsafe { &BurstStressArg(arg_in) }
-	for _ in 0 .. n_wakes {
+	defer {
+		stdatomic.add_u64(&arg.wake_producers, 1)
 		arg.r.wake() or {
+			code := u64(errors.code_of(err))
 			errors.destroy_error(err)
+			stdatomic.compare_and_swap_u64(&arg.first_wake_err, 0, code)
+			stdatomic.add_u64(&arg.wake_errors, 1)
+		}
+	}
+	for _ in 0 .. n_wakes {
+		if stdatomic.load_u64(&arg.stop_flag) != 0 {
+			return
+		}
+		arg.r.wake() or {
+			code := u64(errors.code_of(err))
+			errors.destroy_error(err)
+			stdatomic.compare_and_swap_u64(&arg.first_wake_err, 0, code)
+			stdatomic.add_u64(&arg.wake_errors, 1)
 			return
 		}
 		stdatomic.add_u64(&arg.wakes_sent, 1)
@@ -381,8 +401,15 @@ fn burst_wake_producer(arg_in &BurstStressArg, n_wakes int) {
 
 fn burst_comp_producer(arg_in &BurstStressArg, n_comps int) {
 	mut arg := unsafe { &BurstStressArg(arg_in) }
+	defer {
+		stdatomic.add_u64(&arg.comps_done, 1)
+		arg.r.wake() or { errors.destroy_error(err) }
+	}
 	mut i := 0
 	for i < n_comps {
+		if stdatomic.load_u64(&arg.stop_flag) != 0 {
+			return
+		}
 		if _ := arg.r.try_submit(CompletionOp{
 			token:   u64(i + 1)
 			buf_len: 1
@@ -394,12 +421,51 @@ fn burst_comp_producer(arg_in &BurstStressArg, n_comps int) {
 		} else {
 			code := errors.code_of(err)
 			errors.destroy_error(err)
-			if code == err_closed {
-				return
+			if code == err_limit_exceeded {
+				time.sleep(50 * time.microsecond)
+				continue
 			}
-			time.sleep(50 * time.microsecond)
+			stdatomic.compare_and_swap_u64(&arg.first_comp_err, 0, u64(code))
+			stdatomic.add_u64(&arg.comp_errors, 1)
+			return
 		}
 	}
+}
+
+struct FinalWakeArg {
+mut:
+	r               &Reactor = unsafe { nil }
+	syscalls_before u64
+	syscalls_after  u64
+	wake_err        u64
+	saw_quiescent   u64
+	stop_flag       u64
+}
+
+fn delayed_final_wake(arg_in &FinalWakeArg) {
+	mut arg := unsafe { &FinalWakeArg(arg_in) }
+	// Wait until wait_into() has drained any residual wake_notified token (Step 3)
+	// before sending the post-burst cross-thread wake.
+	deadline := time.sys_mono_now() + i64(500 * time.millisecond)
+	for platform_is_wake_notified(&arg.r.state.backend)
+		&& stdatomic.load_u64(&arg.stop_flag) == 0 {
+		if time.sys_mono_now() >= deadline {
+			break
+		}
+		time.sleep(500 * time.microsecond)
+	}
+	if !platform_is_wake_notified(&arg.r.state.backend) {
+		stdatomic.store_u64(&arg.saw_quiescent, 1)
+	}
+	time.sleep(5 * time.millisecond)
+	stdatomic.store_u64(&arg.syscalls_before, stdatomic.load_u64(&arg.r.state.backend.wake_syscalls))
+	arg.r.wake() or {
+		code := u64(errors.code_of(err))
+		errors.destroy_error(err)
+		stdatomic.store_u64(&arg.wake_err, code)
+		return
+	}
+	stdatomic.store_u64(&arg.syscalls_after, stdatomic.load_u64(&arg.r.state.backend.wake_syscalls))
 }
 
 fn test_law_wakeup_coalescing_100k_burst_tsan() {
@@ -418,8 +484,7 @@ fn test_law_wakeup_coalescing_100k_burst_tsan() {
 		*r_box = r_tmp
 	}
 	mut arg := &BurstStressArg{
-		r:            r_box
-		comps_target: 1000
+		r: r_box
 	}
 	// 2 wake threads x 50,000 = 100,000 rapid wake() calls + 1,000 concurrent completions.
 	tw1 := spawn burst_wake_producer(arg, 50_000)
@@ -433,41 +498,103 @@ fn test_law_wakeup_coalescing_100k_burst_tsan() {
 	mut out := []Event{len: 64}
 	mut comps_rx := u64(0)
 	mut wakes_rx := u64(0)
-	for comps_rx < 1000 || stdatomic.load_u64(&arg.wakes_sent) < 100_000 {
+	mut comp_ev_errors := u64(0)
+	mut wait_err := 0
+	for (comps_rx < 1000 || stdatomic.load_u64(&arg.wake_producers) < 2)
+		&& stdatomic.load_u64(&arg.wake_errors) == 0 && stdatomic.load_u64(&arg.comp_errors) == 0 {
 		n := r_box.wait_into(mut sub, mut out) or {
-			code := errors.code_of(err)
+			wait_err = errors.code_of(err)
 			errors.destroy_error(err)
-			assert false, 'burst wait_into failed with code=${code} comps_rx=${comps_rx}'
 			break
 		}
 		for i := 0; i < n; i++ {
 			if out[i].kind == .completion {
+				if out[i].error_flag {
+					comp_ev_errors++
+				}
 				comps_rx++
 			} else if out[i].kind == .wake {
 				wakes_rx++
 			}
 		}
 	}
+	stdatomic.store_u64(&arg.stop_flag, 1)
 	tw1.wait()
 	tw2.wait()
 	tc.wait()
 
-	// Final wake after burst must still be delivered promptly (zero stuck notified state).
-	r_box.wake() or { panic(err) }
-	mut saw_final := false
-	for !saw_final {
-		n := r_box.wait_into(mut sub, mut out) or { panic(err) }
-		for i := 0; i < n; i++ {
-			if out[i].kind == .wake {
-				saw_final = true
+	wakes_sent := stdatomic.load_u64(&arg.wakes_sent)
+	wake_producers := stdatomic.load_u64(&arg.wake_producers)
+	wake_errs := stdatomic.load_u64(&arg.wake_errors)
+	first_wake_err := stdatomic.load_u64(&arg.first_wake_err)
+	comps_sent := stdatomic.load_u64(&arg.comps_sent)
+	comp_errs := stdatomic.load_u64(&arg.comp_errors)
+	first_comp_err := stdatomic.load_u64(&arg.first_comp_err)
+
+	// Drain any residual terminal user wake from quiescent producers so the post-burst
+	// cross-thread wake tests genuine backend re-arming rather than burst coalescing.
+	mut drained_ok := false
+	if wait_err == 0 && wake_errs == 0 && comp_errs == 0 {
+		for _ in 0 .. 4 {
+			mut drain_ctx, mut drain_cancel := bctx.with_timeout_bounded(mut root,
+				5 * time.millisecond, 4, 4) or { panic(err) }
+			_ = r_box.wait_into(mut drain_ctx, mut out) or {
+				code := errors.code_of(err)
+				errors.destroy_error(err)
+				drain_cancel.close()
+				drain_ctx.destroy()
+				if code == err_deadline_exceeded {
+					drained_ok = true
+				}
+				break
 			}
+			drain_cancel.close()
+			drain_ctx.destroy()
 		}
 	}
-	assert comps_rx == 1000
-	assert wakes_rx >= 1
+
+	// Independent cross-thread final wake with its own deadline (zero stuck notified state).
+	mut saw_final := false
+	mut final_err := 0
+	mut final_wake_err := u64(0)
+	mut final_syscalls_before := u64(0)
+	mut final_syscalls_after := u64(0)
+	mut quiescent_before_final := false
+	if wait_err == 0 && wake_errs == 0 && comp_errs == 0 && drained_ok {
+		mut farg := &FinalWakeArg{
+			r: r_box
+		}
+		mut final_ctx, mut final_cancel := bctx.with_timeout_bounded(mut root, 2 * time.second, 4,
+			4) or {
+			unsafe { free(farg) }
+			panic(err)
+		}
+		tf := spawn delayed_final_wake(farg)
+		for !saw_final {
+			n := r_box.wait_into(mut final_ctx, mut out) or {
+				final_err = errors.code_of(err)
+				errors.destroy_error(err)
+				break
+			}
+			for i := 0; i < n; i++ {
+				if out[i].kind == .wake {
+					saw_final = true
+				}
+			}
+		}
+		stdatomic.store_u64(&farg.stop_flag, 1)
+		tf.wait()
+		quiescent_before_final = stdatomic.load_u64(&farg.saw_quiescent) == 1
+		final_wake_err = stdatomic.load_u64(&farg.wake_err)
+		final_syscalls_before = stdatomic.load_u64(&farg.syscalls_before)
+		final_syscalls_after = stdatomic.load_u64(&farg.syscalls_after)
+		unsafe { free(farg) }
+		final_cancel.close()
+		final_ctx.destroy()
+	}
+
 	// Coalescing invariant: 100,000+ wake operations issued vastly fewer backend wake syscalls.
 	syscalls := stdatomic.load_u64(&r_box.state.backend.wake_syscalls)
-	assert syscalls >= 1 && syscalls < 50_000
 
 	unsafe {
 		out.free()
@@ -477,4 +604,127 @@ fn test_law_wakeup_coalescing_100k_burst_tsan() {
 	sub.destroy()
 	r_box.destroy()
 	unsafe { free(r_box) }
+
+	assert wait_err == 0, 'burst wait_into failed with code=${wait_err} comps_rx=${comps_rx} comps_sent=${comps_sent} wakes_sent=${wakes_sent} wake_producers=${wake_producers} wake_errs=${wake_errs} first_wake_err=${first_wake_err} comp_errs=${comp_errs} first_comp_err=${first_comp_err}'
+	assert wake_errs == 0, 'wake producer failed with count=${wake_errs} first_err=${first_wake_err}'
+	assert comp_errs == 0, 'completion producer failed with count=${comp_errs} first_err=${first_comp_err}'
+	assert comp_ev_errors == 0
+	assert wake_producers == 2
+	assert wakes_sent == 100_000
+	assert comps_sent == 1000
+	assert comps_rx == 1000
+	assert wakes_rx >= 1
+	assert drained_ok
+	assert quiescent_before_final
+	assert final_wake_err == 0
+	assert final_err == 0
+	assert saw_final
+	assert final_syscalls_after == final_syscalls_before + 1
+	assert syscalls >= 1 && syscalls < 50_000
+}
+
+struct BarrierWakeArg {
+mut:
+	r                &Reactor = unsafe { nil }
+	wakes_sent       u64
+	wake_done        u64
+	wake_errors      u64
+	consumer_drained u64
+	stop_flag        u64
+}
+
+fn barrier_wake_producer(arg_in &BarrierWakeArg) {
+	mut arg := unsafe { &BarrierWakeArg(arg_in) }
+	defer {
+		stdatomic.add_u64(&arg.wake_done, 1)
+		arg.r.wake() or {
+			errors.destroy_error(err)
+			stdatomic.add_u64(&arg.wake_errors, 1)
+		}
+	}
+	arg.r.wake() or {
+		errors.destroy_error(err)
+		stdatomic.add_u64(&arg.wake_errors, 1)
+		return
+	}
+	// Force the exact interleaving where the consumer drains the final wake before wakes_sent++
+	// and re-enters wait_into(); bounded wait ensures zero hang on failure.
+	deadline := time.sys_mono_now() + i64(2 * time.second)
+	for stdatomic.load_u64(&arg.consumer_drained) == 0 && stdatomic.load_u64(&arg.stop_flag) == 0 {
+		if time.sys_mono_now() >= deadline {
+			return
+		}
+		time.sleep(200 * time.microsecond)
+	}
+	// Give the consumer a brief window to re-enter wait_into() before terminal publish + wake.
+	time.sleep(5 * time.millisecond)
+	stdatomic.add_u64(&arg.wakes_sent, 1)
+}
+
+fn test_law_wakeup_terminal_publish_after_last_wake_tsan() {
+	mut r_box := &Reactor{}
+	r_tmp := new_reactor(ReactorConfig{
+		max_registrations: 2
+		max_timers:        4
+		max_completions:   8
+		poll_step:         200 * time.millisecond
+		clock:             bctx.system_monotonic_source()
+	}) or {
+		unsafe { free(r_box) }
+		panic(err)
+	}
+	unsafe {
+		*r_box = r_tmp
+	}
+	mut arg := &BarrierWakeArg{
+		r: r_box
+	}
+	tw := spawn barrier_wake_producer(arg)
+
+	mut root := bctx.background()
+	mut sub, mut cancel := bctx.with_timeout_bounded(mut root, 3 * time.second, 4, 4) or {
+		panic(err)
+	}
+	mut out := []Event{len: 8}
+	mut wakes_rx := u64(0)
+	mut saw_pre_inc_drain := false
+	mut wait_err := 0
+	for stdatomic.load_u64(&arg.wake_done) == 0 && stdatomic.load_u64(&arg.wake_errors) == 0 {
+		n := r_box.wait_into(mut sub, mut out) or {
+			wait_err = errors.code_of(err)
+			errors.destroy_error(err)
+			break
+		}
+		for i := 0; i < n; i++ {
+			if out[i].kind == .wake {
+				wakes_rx++
+				if stdatomic.load_u64(&arg.wakes_sent) == 0 {
+					saw_pre_inc_drain = true
+					stdatomic.store_u64(&arg.consumer_drained, 1)
+				}
+			}
+		}
+	}
+	stdatomic.store_u64(&arg.stop_flag, 1)
+	tw.wait()
+
+	wakes_sent := stdatomic.load_u64(&arg.wakes_sent)
+	wake_done := stdatomic.load_u64(&arg.wake_done)
+	wake_errs := stdatomic.load_u64(&arg.wake_errors)
+
+	unsafe {
+		out.free()
+		free(arg)
+	}
+	cancel.close()
+	sub.destroy()
+	r_box.destroy()
+	unsafe { free(r_box) }
+
+	assert wait_err == 0
+	assert wake_errs == 0
+	assert saw_pre_inc_drain
+	assert wake_done == 1
+	assert wakes_sent == 1
+	assert wakes_rx >= 2
 }
