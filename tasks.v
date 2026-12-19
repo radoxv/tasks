@@ -9,7 +9,7 @@ import memory
 import sync
 import time
 
-pub const version = '0.3.2'
+pub const version = '0.4.0'
 
 pub const err_invalid_config = 30001
 pub const err_uninitialized = 30002
