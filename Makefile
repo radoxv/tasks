@@ -60,10 +60,11 @@ lsan: vmod-shim
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$$out" >/dev/null; \
 	done
 
-# All 16 unit + law test suites run under GCC ThreadSanitizer (-gc none).
+# All 17 unit + law test suites run under GCC ThreadSanitizer (-gc none).
 # Disable ASLR for GCC TSan's shadow memory.
 TSAN_TESTS := tasks_test.v tasks_laws_test.v \
 	workers/workers_test.v workers/workers_laws_test.v \
+	workers/region_test.v \
 	workers/stealing/stealing_test.v workers/stealing/stealing_laws_test.v \
 	byteio/byteio_test.v byteio/byteio_laws_test.v \
 	reactor/reactor_test.v reactor/reactor_laws_test.v \

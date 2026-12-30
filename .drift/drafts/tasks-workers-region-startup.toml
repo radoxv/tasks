@@ -1,0 +1,73 @@
+drift = "0.3"
+id = "tasks-workers-region-startup"
+intent = "Verify Pool.start() worker queue-handle startup error propagation and ParallelRegion persistent generation-based barrier lifecycle, fail-closed validation, deterministic lowest-lane errors, and nested-deadlock rejection in tasks.workers."
+
+[use]
+profile = "tasks-api@1"
+
+[scope]
+surface = "tasks.workers"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["workers/workers.v", "workers/region.v", "workers/region_test.v"]
+
+[cases.pool-start-propagates-worker-clone-failure]
+at = ["unit"]
+writes = []
+when.operation = "pool_start_clone_failure"
+when.int_limit = 3
+then.ok = false
+then.error_code = "30115"
+then.category = "internal"
+then.bool_output = true
+
+[cases.region-unset-wait-mode-rejected]
+at = ["unit"]
+writes = []
+when.operation = "region_unset_wait_mode"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30101"
+then.category = "invalid_input"
+
+[cases.region-run-phase-before-start-rejected]
+at = ["unit"]
+writes = []
+when.operation = "region_not_started"
+when.int_limit = 2
+then.ok = false
+then.error_code = "30103"
+then.category = "conflict"
+
+[cases.region-multi-generation-exact-coverage]
+at = ["unit"]
+writes = []
+when.operation = "region_multi_gen"
+when.int_limit = 4
+when.int_arg = 50
+then.ok = true
+then.error_code = ""
+then.int_output = 50
+then.bool_output = true
+
+[cases.region-lowest-lane-error-deterministic-and-reusable]
+at = ["unit"]
+writes = []
+when.operation = "region_lowest_lane_error"
+when.int_limit = 4
+then.ok = false
+then.error_code = "30901"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.region-nested-run-phase-deadlock-rejected]
+at = ["unit"]
+writes = []
+when.operation = "region_nested_deadlock"
+when.int_limit = 4
+then.ok = false
+then.error_code = "30108"
+then.category = "conflict"
