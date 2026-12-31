@@ -6,7 +6,7 @@ intent = "Verify Pool.start() worker queue-handle startup error propagation and 
 profile = "tasks-api@1"
 
 [scope]
-surface = "tasks.workers"
+surface = "tasks.workers.region_startup"
 writes = []
 reads = []
 indirect = "none"
@@ -71,3 +71,9 @@ when.int_limit = 4
 then.ok = false
 then.error_code = "30108"
 then.category = "conflict"
+
+[approval]
+behavior_ref = "dr2b:17f6e1a588e0"
+assurance_ref = "dr2a:dcae7bd1369a"
+by = "Lukasz Radkiewicz"
+at = 2026-12-31T08:27:34Z
