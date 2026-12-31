@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Adopt the 96-rule `gc-none-v053` profile, pin DRIFT `0.19.0`, and use shared
+  CI and release workflows `v1.0.11`.
 - `tasks.workers`: fix `Pool.start()` startup error propagation so `pool_worker_entry` acquires `st.q.clone_handle()` before posting `start_sem`; any worker initialization failure is counted atomically, stops and joins all spawned threads cleanly, and returns `err_worker_startup_failed` (`30115`) instead of leaving a degraded pool running.
 - `tasks.workers`: add persistent zero-alloc `ParallelRegion` (`WaitMode`, `RegionConfig`, `PhaseRange`, `PhaseFn`, `new_parallel_region`, `start`, `run_phase`, `stop`, `destroy`) with generation-based barrier synchronization (`parked_gen` / `coord_wait_gen` CAS + `sync.Semaphore`), deterministic lowest-lane error propagation, nested-deadlock detection, and explicit `new` (0 threads) / `start` / `stop` / `destroy` lifecycle.
 

@@ -538,7 +538,7 @@ fn busy_wait_worker(r_ptr &Reactor, sem_ptr &sync.Semaphore, err_code &u64) {
 	unsafe { out.free() }
 }
 
-fn test_reactor_busy_concurrent_wait_into() {
+fn test_reactor_wait_into_rejects_concurrent_waiter() {
 	mut r_box := &Reactor{}
 	r_tmp := new_reactor(ReactorConfig{
 		max_registrations: 2
