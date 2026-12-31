@@ -46,7 +46,9 @@ mut:
 	slot_next     &u64 = unsafe { nil }
 	slots         &T   = unsafe { nil }
 	top           u64
+	top_pad       [7]u64
 	bottom        u64
+	bottom_pad    [7]u64
 	free_head     u64
 	live_stealers u64
 	ref_count     u64
@@ -519,6 +521,20 @@ mut:
 	prev_active     &JoinGroupState = unsafe { nil }
 }
 
+const stats_cache_line = 64
+
+struct PaddedWorkerStats {
+mut:
+	submitted   u64
+	executed    u64
+	failed      u64
+	discarded   u64
+	local_pops  u64
+	global_pops u64
+	steals      u64
+	pad         u64
+}
+
 struct SchedulerState {
 mut:
 	sched_id            u64
@@ -549,14 +565,13 @@ mut:
 	wake_notified       u64
 	ref_count           u64
 	next_group_id       u64
-	submitted           u64
-	executed            u64
-	failed              u64
-	discarded           u64
-	local_pops          u64
-	global_pops         u64
-	steals              u64
-	active_groups_head  &JoinGroupState = unsafe { nil }
+	worker_stats_store  memory.AlignedBuffer[PaddedWorkerStats]
+	worker_stats        &PaddedWorkerStats = unsafe { nil }
+	// Flank the external counter because SchedulerState itself is not cache-line aligned.
+	ext_submitted_before [7]u64
+	ext_submitted        u64
+	ext_submitted_after  [7]u64
+	active_groups_head   &JoinGroupState = unsafe { nil }
 }
 
 // Scheduler is a ref-counted handle to a fixed-worker work-stealing runtime.
@@ -710,6 +725,7 @@ fn release_scheduler_state(mut st SchedulerState) {
 	st.wake_sem.destroy()
 	st.tid_mtx.destroy()
 	st.mtx.destroy()
+	st.worker_stats_store.destroy()
 	unsafe {
 		for i := 0; i < st.worker_group_stacks.len; i++ {
 			st.worker_group_stacks[i].free()
@@ -788,8 +804,9 @@ fn wake_idle_worker(mut st SchedulerState) {
 }
 
 fn pop_or_steal_task(mut st SchedulerState, w_idx int) ?StealTask {
+	ws := unsafe { &st.worker_stats[w_idx] }
 	if task := st.deques[w_idx].pop_bottom() {
-		stdatomic.add_u64(&st.local_pops, 1)
+		stdatomic.add_u64(&ws.local_pops, 1)
 		if st.cfg.worker_count > 1 && st.deques[w_idx].len() > 0 {
 			wake_idle_worker(mut st)
 		}
@@ -802,7 +819,7 @@ fn pop_or_steal_task(mut st SchedulerState, w_idx int) ?StealTask {
 		}
 		if ok {
 			rem := stdatomic.sub_u64(&st.global_pending, 1)
-			stdatomic.add_u64(&st.global_pops, 1)
+			stdatomic.add_u64(&ws.global_pops, 1)
 			if st.cfg.worker_count > 1 && rem > 0 {
 				wake_idle_worker(mut st)
 			}
@@ -871,7 +888,7 @@ fn pop_or_steal_task(mut st SchedulerState, w_idx int) ?StealTask {
 								wake_idle_worker(mut st)
 							} else {
 								stdatomic.sub_u64(&st.global_pending, 1)
-								stdatomic.add_u64(&st.steals, 2)
+								stdatomic.add_u64(&ws.steals, 2)
 								run_steal_task(mut st, w_idx, extra)
 								return first
 							}
@@ -881,7 +898,7 @@ fn pop_or_steal_task(mut st SchedulerState, w_idx int) ?StealTask {
 					}
 				}
 			}
-			stdatomic.add_u64(&st.steals, 1)
+			stdatomic.add_u64(&ws.steals, 1)
 			if stolen > 1 && n > 2 {
 				wake_idle_worker(mut st)
 			}
@@ -924,8 +941,9 @@ fn ensure_worker_group_stack_cap(mut st SchedulerState, w_idx int, needed_len in
 }
 
 fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
+	ws := unsafe { &st.worker_stats[w_idx] }
 	if stdatomic.load_u64(&st.cancel_now) == 1 {
-		stdatomic.add_u64(&st.discarded, 1)
+		stdatomic.add_u64(&ws.discarded, 1)
 		finish_group_task(t.group, true, false, 0, .internal)
 		return
 	}
@@ -982,13 +1000,13 @@ fn run_steal_task(mut st SchedulerState, w_idx int, t StealTask) {
 	}
 	st.worker_locals[w_idx].active_group_id = prev_gid
 	if task_ok {
-		stdatomic.add_u64(&st.executed, 1)
+		stdatomic.add_u64(&ws.executed, 1)
 		st.worker_group_depths[w_idx] = prev_depth
 		finish_group_task(t.group, false, false, 0, .internal)
 	} else {
 		code := if raw_code == 0 { err_group_failed } else { raw_code }
 		cat := if raw_code == 0 { errors.Code.internal } else { raw_cat }
-		stdatomic.add_u64(&st.failed, 1)
+		stdatomic.add_u64(&ws.failed, 1)
 		st.worker_group_depths[w_idx] = prev_depth
 		finish_group_task(t.group, false, true, code, cat)
 	}
@@ -1053,6 +1071,18 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 		unsafe { err.free() }
 		return errors.new_literal(err_invalid_config, .invalid_input, 'worker_count overflow')
 	}
+	// Both the stride and the base address must be aligned to isolate adjacent workers.
+	mut stats_store := memory.aligned[PaddedWorkerStats](cfg.worker_count, stats_cache_line) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'worker stats allocation failed')
+	}
+	mut owns_stats := true
+	defer {
+		if owns_stats {
+			stats_store.destroy()
+		}
+	}
+	stats_addr := stats_store.address()!
 	mut bg := bctx.background()
 	ctx, cancel_h := bctx.with_cancel(mut bg, bctx.ContextOptions{
 		max_callbacks: cfg.max_callbacks
@@ -1116,8 +1146,11 @@ pub fn new_scheduler(cfg SchedulerConfig) !Scheduler {
 		worker_locals:       []WorkerLocal{len: cfg.worker_count, cap: cfg.worker_count}
 		threads:             []thread{cap: cfg.worker_count}
 		joined:              []bool{cap: cfg.worker_count}
+		worker_stats_store:  stats_store
+		worker_stats:        unsafe { &PaddedWorkerStats(voidptr(stats_addr)) }
 		ref_count:           1
 	}
+	owns_stats = false
 	st.sched_id = u64(voidptr(st))
 	for i := 0; i < cfg.worker_count; i++ {
 		st.worker_locals[i] = WorkerLocal{
@@ -1204,7 +1237,7 @@ pub fn (mut s Scheduler) try_submit(work StealWorkFn, user_data voidptr) !bool {
 		return map_queue_err(code)
 	}
 	if ok {
-		stdatomic.add_u64(&st.submitted, 1)
+		stdatomic.add_u64(&st.ext_submitted, 1)
 		wake_idle_worker(mut st)
 	} else {
 		stdatomic.sub_u64(&st.global_pending, 1)
@@ -1250,7 +1283,7 @@ pub fn (mut s Scheduler) submit(mut ctx bctx.Context, work StealWorkFn, user_dat
 		unsafe { err.free() }
 		return map_queue_err(code)
 	}
-	stdatomic.add_u64(&st.submitted, 1)
+	stdatomic.add_u64(&st.ext_submitted, 1)
 	wake_idle_worker(mut st)
 }
 
@@ -1338,7 +1371,7 @@ pub fn (mut s Scheduler) stop(mode workers.ShutdownMode) ! {
 	stop_scheduler_state(mut st, mode)
 }
 
-// stats returns a consistent snapshot of s's counters and state.
+// stats samples cumulative counters and state; totals are exact at quiescence.
 pub fn (s &Scheduler) stats() SchedulerStats {
 	if s.state == unsafe { nil } {
 		return SchedulerStats{}
@@ -1349,15 +1382,32 @@ pub fn (s &Scheduler) stats() SchedulerStats {
 	closed := st.closed
 	wcount := st.cfg.worker_count
 	st.mtx.unlock()
+	mut submitted := stdatomic.load_u64(&st.ext_submitted)
+	mut executed := u64(0)
+	mut failed := u64(0)
+	mut discarded := u64(0)
+	mut local_pops := u64(0)
+	mut global_pops := u64(0)
+	mut steals := u64(0)
+	for i in 0 .. wcount {
+		ws := unsafe { &st.worker_stats[i] }
+		submitted += stdatomic.load_u64(&ws.submitted)
+		executed += stdatomic.load_u64(&ws.executed)
+		failed += stdatomic.load_u64(&ws.failed)
+		discarded += stdatomic.load_u64(&ws.discarded)
+		local_pops += stdatomic.load_u64(&ws.local_pops)
+		global_pops += stdatomic.load_u64(&ws.global_pops)
+		steals += stdatomic.load_u64(&ws.steals)
+	}
 	return SchedulerStats{
 		worker_count: wcount
-		submitted:    stdatomic.load_u64(&st.submitted)
-		executed:     stdatomic.load_u64(&st.executed)
-		failed:       stdatomic.load_u64(&st.failed)
-		discarded:    stdatomic.load_u64(&st.discarded)
-		local_pops:   stdatomic.load_u64(&st.local_pops)
-		global_pops:  stdatomic.load_u64(&st.global_pops)
-		steals:       stdatomic.load_u64(&st.steals)
+		submitted:    submitted
+		executed:     executed
+		failed:       failed
+		discarded:    discarded
+		local_pops:   local_pops
+		global_pops:  global_pops
+		steals:       steals
 		running:      running
 		closed:       closed
 	}
@@ -1402,7 +1452,7 @@ pub fn (mut l WorkerLocal) push(work StealWorkFn, user_data voidptr) ! {
 	if !pushed {
 		return errors.new_literal(err_full, .limit_exceeded, 'worker local deque is full')
 	}
-	stdatomic.add_u64(&st.submitted, 1)
+	stdatomic.add_u64(unsafe { &st.worker_stats[l.worker_idx].submitted }, 1)
 	wake_idle_worker(mut st)
 }
 
@@ -1509,7 +1559,11 @@ fn (mut jg JoinGroup) fork_impl(use_local bool, mut local WorkerLocal, work Stea
 		return errors.new_literal(err_full, .limit_exceeded, 'scheduler queues are full')
 	}
 
-	stdatomic.add_u64(&st.submitted, 1)
+	if use_local {
+		stdatomic.add_u64(unsafe { &st.worker_stats[local.worker_idx].submitted }, 1)
+	} else {
+		stdatomic.add_u64(&st.ext_submitted, 1)
+	}
 	wake_idle_worker(mut st)
 }
 

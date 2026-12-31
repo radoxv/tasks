@@ -660,6 +660,101 @@ fn test_reactor_linux_pipe_readiness_and_stale_filter() {
 	}
 }
 
+fn test_reactor_linux_kernel_error_timeout_and_fd_ownership() ! {
+	$if linux {
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		defer {
+			r.destroy()
+		}
+		epfd := r.state.backend.epfd
+		evfd := r.state.backend.evfd
+		if _ := r.register_fd(epfd, Interest{ readable: true }, 80) {
+			assert false, 'epoll cannot monitor itself'
+		} else {
+			assert errors.code_of(err) == err_os_failure
+			errors.destroy_error(err)
+		}
+
+		mut fds := [2]i32{}
+		assert C.pipe(&fds[0]) == 0
+		defer {
+			C.close(fds[1])
+		}
+		assert C.close(fds[0]) == 0
+		mut reg := r.register_fd(int(fds[1]), Interest{ writable: true }, 81)!
+		mut bg := bctx.background()
+		mut ctx, mut cancel := bctx.with_timeout_bounded(mut bg, time.second, 2, 2)!
+		mut out := []Event{len: 1}
+		defer {
+			cancel.close()
+			ctx.destroy()
+			unsafe { out.free() }
+		}
+		assert r.wait_into(mut ctx, mut out)! == 1
+		assert out[0].kind == .readiness && out[0].token == 81 && out[0].error_flag
+		r.deregister(mut reg)!
+		assert !reg.is_valid()
+
+		mut short, mut short_cancel := bctx.with_timeout_bounded(mut bg, 10 * time.millisecond,
+			2, 2)!
+		defer {
+			short_cancel.close()
+			short.destroy()
+		}
+		if _ := r.wait_into(mut short, mut out) {
+			assert false, 'deregistered error readiness must not wake the reactor'
+		} else {
+			assert errors.code_of(err) == err_deadline_exceeded
+			errors.destroy_error(err)
+		}
+		assert out[0].token == 81 && out[0].error_flag
+
+		_ = r.register_fd(int(fds[1]), Interest{ writable: true }, 82)!
+		r.destroy()
+		assert C.fcntl(i32(epfd), i32(C.F_GETFD)) == -1
+		assert C.fcntl(i32(evfd), i32(C.F_GETFD)) == -1
+		assert C.fcntl(fds[1], i32(C.F_GETFD)) >= 0
+	}
+}
+
+fn test_reactor_linux_saturated_eventfd_drains_and_rearms() ! {
+	$if linux {
+		mut r := new_reactor(ReactorConfig{
+			max_registrations: 1
+			max_timers:        1
+			max_completions:   1
+			poll_step:         time.millisecond
+			clock:             bctx.system_monotonic_source()
+		})!
+		defer {
+			r.destroy()
+		}
+		mut bg := bctx.background()
+		mut ctx, mut cancel := bctx.with_timeout_bounded(mut bg, time.second, 2, 2)!
+		mut out := []Event{len: 2}
+		defer {
+			cancel.close()
+			ctx.destroy()
+			unsafe { out.free() }
+		}
+		full := max_u64 - 1
+		assert C.write(i32(r.state.backend.evfd), &full, uint(sizeof(u64))) == int(sizeof(u64))
+		// The kernel rejects another write with EAGAIN, but the existing token suffices.
+		r.wake()!
+		assert stdatomic.load_u64(&r.state.backend.wake_syscalls) == 0
+		assert r.wait_into(mut ctx, mut out)! == 1 && out[0].kind == .wake
+		r.wake()!
+		assert stdatomic.load_u64(&r.state.backend.wake_syscalls) == 1
+		assert r.wait_into(mut ctx, mut out)! == 1 && out[0].kind == .wake
+	}
+}
+
 fn test_reactor_linux_poll_failure_delivers_completions_before_reporting_error() ! {
 	$if linux {
 		mut r := new_reactor(ReactorConfig{

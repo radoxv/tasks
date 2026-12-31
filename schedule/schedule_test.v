@@ -487,6 +487,81 @@ fn test_scheduler_overflow_limit_and_failure_policy() {
 	mc.destroy()
 }
 
+fn test_scheduler_periodic_reschedule_overflow_releases_job_slot() ! {
+	mut bg := bctx.background()
+	policies := [OverrunPolicy.fixed_delay, .fixed_rate_coalesce, .fixed_rate_catchup]!
+	for policy in policies {
+		mut mc := clock.new_manual_clock(clock.now_utc(), max_u64 - 20)!
+		defer {
+			mc.destroy()
+		}
+		mut sch := new_wheel_scheduler(WheelSchedulerConfig{
+			max_jobs:    1
+			wheel_slots: 4
+			tick_ns:     5
+			max_catchup: 2
+			clock:       mc.monotonic_source()!
+		})!
+		defer {
+			sch.destroy()
+		}
+		mut calls := 0
+		id := sch.every(10, policy, .continue_periodic, fail_job_cb, &calls)!
+		mc.advance(20)!
+		if _ := sch.tick(mut bg) {
+			assert false, 'the next periodic deadline must not wrap'
+		} else {
+			assert errors.code_of(err) == err_overflow
+			errors.destroy_error(err)
+		}
+		st := sch.stats()
+		want_calls := if policy == .fixed_rate_catchup { 2 } else { 1 }
+		want_missed := if policy == .fixed_rate_coalesce { u64(1) } else { u64(0) }
+		assert calls == want_calls
+		assert st.total_fired == u64(want_calls) && st.total_failed == u64(want_calls)
+		assert st.total_missed_runs == want_missed && st.active_jobs == 0
+		assert sch.next_due_ns() == none
+		assert sch.cancel(id)! == .already_fired
+
+		replacement := sch.after(0, noop_job_cb, unsafe { nil })!
+		assert !replacement.equals(id)
+		assert sch.cancel(id)! == .stale
+		rep := sch.tick(mut bg)!
+		assert rep.fired == 1 && rep.failed == 0 && !rep.has_next_due
+	}
+}
+
+fn test_scheduler_rate_modes_cancel_periodic_after_first_callback_failure() ! {
+	mut bg := bctx.background()
+	policies := [OverrunPolicy.fixed_rate_coalesce, .fixed_rate_catchup]!
+	for policy in policies {
+		mut mc := clock.new_manual_clock(clock.now_utc(), 0)!
+		defer {
+			mc.destroy()
+		}
+		mut sch := new_wheel_scheduler(WheelSchedulerConfig{
+			max_jobs:    1
+			wheel_slots: 4
+			tick_ns:     5
+			max_catchup: 3
+			clock:       mc.monotonic_source()!
+		})!
+		defer {
+			sch.destroy()
+		}
+		mut calls := 0
+		id := sch.every(10, policy, .cancel_periodic, fail_job_cb, &calls)!
+		mc.advance(40)!
+		rep := sch.tick(mut bg)!
+		assert calls == 1 && rep.fired == 1 && rep.failed == 1
+		assert rep.missed_runs == if policy == .fixed_rate_coalesce { u64(3) } else { u64(0) }
+		assert !rep.has_next_due && sch.stats().active_jobs == 0
+		assert sch.cancel(id)! == .already_fired
+		mc.advance(40)!
+		assert sch.tick(mut bg)!.fired == 0 && calls == 1
+	}
+}
+
 fn close_after_delay(s_in WheelScheduler, d time.Duration) {
 	time.sleep(d)
 	mut s := s_in
