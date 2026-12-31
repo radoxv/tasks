@@ -145,7 +145,7 @@ Streaming pipelines and event-time windows live in `radoxv/flow`.
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (8 contracts / 107
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (9 contracts / 113
 cases, including the reactor draft). Install `base`, `memory`, and `collections` in
 `~/.vmodules` or as sibling checkouts.
 
@@ -167,7 +167,7 @@ make test              # run native unit/law suites + example (GC default)
 make lsan              # run suites + example under -gc none + ASan/LSan/UBSan
 make tsan              # run concurrent suites under -gc none + ThreadSanitizer
 make lint              # run vlint against vlint.toml
-make drift-check       # validate .drift/ config, profile, and 8 contracts
+make drift-check       # validate .drift/ config, profile, and 9 contracts
 make drift-gate        # run bridge suite + contract mutants + drift gate
 make bridge-provenance # verify SHA-256 digests of vendored tools/drift/bridges/drift_v
 ```

@@ -25,6 +25,9 @@ pub const err_batch_failed = 30111
 pub const err_context_callbacks_full = 30112
 pub const err_buffer_too_small = 30113
 pub const err_invalid_context = 30114
+pub const err_worker_startup_failed = 30115
+pub const err_region_busy = 30116
+pub const err_generation_overflow = 30117
 
 pub enum ShutdownMode {
 	unset
@@ -140,6 +143,7 @@ mut:
 	running             bool
 	closed              bool
 	cancel_now          u64
+	start_failed        u64
 	ref_count           u64
 	active_count        u64
 	submitted           u64
@@ -357,19 +361,17 @@ fn finish_batch_chunk(bs_in &BatchState, discarded bool, failed bool, err_code i
 
 fn pool_worker_entry(st_in &PoolState, worker_idx int) {
 	mut st := unsafe { &PoolState(st_in) }
+	mut q := st.q.clone_handle() or {
+		errors.destroy_error(err)
+		stdatomic.add_u64(&st.start_failed, 1)
+		st.start_sem.post()
+		return
+	}
 	tid := sync.thread_id()
 	st.tid_mtx.lock()
 	st.worker_tids[worker_idx] = tid
 	st.tid_mtx.unlock()
 	st.start_sem.post()
-
-	mut q := st.q.clone_handle() or {
-		unsafe { err.free() }
-		st.tid_mtx.lock()
-		st.worker_tids[worker_idx] = 0
-		st.tid_mtx.unlock()
-		return
-	}
 	defer {
 		q.destroy()
 		st.tid_mtx.lock()
@@ -563,6 +565,10 @@ pub fn (mut p Pool) start() ! {
 
 	for _ in 0 .. st.cfg.worker_count {
 		st.start_sem.wait()
+	}
+	if stdatomic.load_u64(&st.start_failed) != 0 {
+		stop_pool_state(mut st, .cancel_now)
+		return errors.new_literal(err_worker_startup_failed, .internal, 'pool worker failed to initialize queue handle')
 	}
 }
 

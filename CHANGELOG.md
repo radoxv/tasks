@@ -4,6 +4,9 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- `tasks.workers`: fix `Pool.start()` startup error propagation so `pool_worker_entry` acquires `st.q.clone_handle()` before posting `start_sem`; any worker initialization failure is counted atomically, stops and joins all spawned threads cleanly, and returns `err_worker_startup_failed` (`30115`) instead of leaving a degraded pool running.
+- `tasks.workers`: add persistent zero-alloc `ParallelRegion` (`WaitMode`, `RegionConfig`, `PhaseRange`, `PhaseFn`, `new_parallel_region`, `start`, `run_phase`, `stop`, `destroy`) with generation-based barrier synchronization (`parked_gen` / `coord_wait_gen` CAS + `sync.Semaphore`), deterministic lowest-lane error propagation, nested-deadlock detection, and explicit `new` (0 threads) / `start` / `stop` / `destroy` lifecycle.
+
 ## 0.4.0
 
 - `tasks.reactor`: use a preallocated indexed heap for O(log N) timer updates and an intrusive FIFO for O(1) completion cancellation. Preserve events on a late poll failure and give Linux readiness a turn when local work fills the output.

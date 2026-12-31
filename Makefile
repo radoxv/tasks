@@ -60,10 +60,11 @@ lsan: vmod-shim
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$$out" >/dev/null; \
 	done
 
-# All 16 unit + law test suites run under GCC ThreadSanitizer (-gc none).
+# All 17 unit + law test suites run under GCC ThreadSanitizer (-gc none).
 # Disable ASLR for GCC TSan's shadow memory.
 TSAN_TESTS := tasks_test.v tasks_laws_test.v \
 	workers/workers_test.v workers/workers_laws_test.v \
+	workers/region_test.v \
 	workers/stealing/stealing_test.v workers/stealing/stealing_laws_test.v \
 	byteio/byteio_test.v byteio/byteio_laws_test.v \
 	reactor/reactor_test.v reactor/reactor_laws_test.v \
@@ -109,6 +110,9 @@ drift-check:
 
 drift-gate: bridge-provenance vmod-shim
 	@test -n '$(DRIFT)' || { echo 'drift not found in PATH' >&2; exit 2; }
+	@mkdir -p .build
+	VMODULES='$(VMODULES_PATH)' '$(V)' -nocache -skip-running -gc none \
+		-o .build/drift-workers-region-test workers/region_test.v
 	@rm -rf .build/events .build/mut-events .build/resolved
 	@mkdir -p .build/resolved .build/events .build/mut-events
 	'$(DRIFT)' show .drift/contracts --as json --out .build/resolved >/dev/null
