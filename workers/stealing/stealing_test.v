@@ -1570,7 +1570,7 @@ fn test_join_group_concurrent_sibling_and_nested_tsan() {
 	assert st.steals + st.local_pops + st.global_pops == st.executed + st.failed + st.discarded
 }
 
-fn test_work_deque_and_stealer_steal_batch_into() {
+fn test_steal_batch_into_validates_handles_and_preserves_batch_order() {
 	// Zero-value handles fail closed
 	mut zero_dq := unsafe { &WorkDeque[int](voidptr(vcalloc(int(sizeof(WorkDeque[int]))))) }
 	mut zero_st := unsafe { &WorkStealer[int](voidptr(vcalloc(int(sizeof(WorkStealer[int]))))) }
