@@ -7,6 +7,8 @@ import os
 import sync.stdatomic
 import x.json2
 
+const workers_region_test_bin = '.build/drift-workers-region-test'
+
 struct DriftRegionAcc {
 mut:
 	out     []int
@@ -56,10 +58,27 @@ fn drift_region_nested_task(worker_idx int, _ workers.PhaseRange, user_data void
 	}
 }
 
+fn build_workers_region_whitebox() ! {
+	os.mkdir_all('.build')!
+	args := [@VEXE, '-nocache', '-skip-running', '-gc', 'none', '-o', workers_region_test_bin,
+		'workers/region_test.v']
+	res := os.exec(args)
+	defer {
+		unsafe {
+			(&array(&args)).free()
+			res.output.free()
+		}
+	}
+	if res.exit_code != 0 {
+		eprintln(res.output)
+		return error('failed to build the workers region DRIFT helper')
+	}
+}
+
 fn run_workers_region_whitebox(mut ctx drift_v.DriftContext) !int {
 	if !ctx.in_mutation {
 		for path in ['Makefile', 'workers/workers.v', 'workers/region.v', 'workers/region_test.v',
-			'.build/drift-workers-region-test'] {
+			workers_region_test_bin] {
 			raw := os.read_bytes(path)!
 			defer {
 				unsafe { raw.free() }
@@ -67,7 +86,7 @@ fn run_workers_region_whitebox(mut ctx drift_v.DriftContext) !int {
 			ctx.record_input(path, drift_v.hash_fixture_bytes(raw))
 		}
 	}
-	args := ['.build/drift-workers-region-test']
+	args := [workers_region_test_bin]
 	res := os.exec(args)
 	defer {
 		unsafe {
@@ -283,6 +302,7 @@ fn run_region_startup_case(mut ctx drift_v.DriftContext, case_id string) ! {
 }
 
 fn test_tasks_workers_region_startup_contract() ! {
+	build_workers_region_whitebox()!
 	cases := [
 		'pool-start-propagates-worker-clone-failure',
 		'region-unset-wait-mode-rejected',
