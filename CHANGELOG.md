@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.5.0
+
 - Adopt the 96-rule `gc-none-v053` profile, pin DRIFT `0.19.0`, and use shared
   CI and release workflows `v1.0.11`.
 - `tasks.workers`: fix `Pool.start()` startup error propagation so `pool_worker_entry` acquires `st.q.clone_handle()` before posting `start_sem`; any worker initialization failure is counted atomically, stops and joins all spawned threads cleanly, and returns `err_worker_startup_failed` (`30115`) instead of leaving a degraded pool running.
