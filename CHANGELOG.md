@@ -4,7 +4,7 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
-- Add a fail-closed Linux CI gate requiring 55% line coverage per instrumented library source file.
+- Add a fail-closed Linux CI gate requiring 45% line coverage per instrumented library source file.
 
 ## 0.5.1
 
