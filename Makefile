@@ -110,6 +110,9 @@ drift-check:
 
 drift-gate: bridge-provenance vmod-shim
 	@test -n '$(DRIFT)' || { echo 'drift not found in PATH' >&2; exit 2; }
+	@mkdir -p .build
+	VMODULES='$(VMODULES_PATH)' '$(V)' -nocache -skip-running -gc none \
+		-o .build/drift-workers-region-test workers/region_test.v
 	@rm -rf .build/events .build/mut-events .build/resolved
 	@mkdir -p .build/resolved .build/events .build/mut-events
 	'$(DRIFT)' show .drift/contracts --as json --out .build/resolved >/dev/null
