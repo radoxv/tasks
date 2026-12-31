@@ -1050,6 +1050,92 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 	assert st.local_pops == 1 && st.global_pops == 1 && st.steals == 0
 }
 
+const stats_poll_leaves = 32
+
+struct StatsPollWork {
+mut:
+	ingress Scheduler
+	release &sync.Semaphore = unsafe { nil }
+}
+
+fn stats_poll_fail(mut _ WorkerLocal, mut _ bctx.Context, _ voidptr) ! {
+	return errors.new_literal(err_group_failed, .internal, 'expected leaf failure')
+}
+
+fn stats_poll_fanout(mut local WorkerLocal, mut _ bctx.Context, data voidptr) ! {
+	mut work := unsafe { &StatsPollWork(data) }
+	if !work.ingress.try_submit(join_ok_work, unsafe { nil })! {
+		return errors.new_literal(err_full, .limit_exceeded, 'stats test injection failed')
+	}
+	local.push(stats_poll_fail, unsafe { nil })!
+	for _ in 1 .. stats_poll_leaves {
+		local.push(join_ok_work, unsafe { nil })!
+	}
+	// Keep the owner occupied so the other worker must steal to finish the leaves.
+	work.release.wait()
+}
+
+fn test_scheduler_stats_polling_during_fanout() ! {
+	mut scheduler := new_scheduler(SchedulerConfig{
+		worker_count:          2
+		deque_capacity:        64
+		global_queue_capacity: 4
+		max_callbacks:         4
+		max_children:          4
+	})!
+	defer {
+		scheduler.destroy()
+	}
+	mut observer := scheduler.clone_handle()!
+	defer {
+		observer.destroy()
+	}
+	mut work := &StatsPollWork{
+		ingress: scheduler.clone_handle()!
+		release: sync.new_semaphore()
+	}
+	defer {
+		work.ingress.destroy()
+		work.release.destroy()
+		unsafe {
+			free(work.release)
+			free(work)
+		}
+	}
+	scheduler.start()!
+	mut previous := observer.stats()
+	assert previous.running && !previous.closed && previous.submitted == 0
+	mut bg := bctx.background()
+	scheduler.submit(mut bg, stats_poll_fanout, work)!
+	deadline := time.sys_mono_now() + 5 * time.second
+	mut monotonic := true
+	for time.sys_mono_now() < deadline {
+		current := observer.stats()
+		monotonic = monotonic && current.submitted >= previous.submitted
+			&& current.executed >= previous.executed && current.failed >= previous.failed
+			&& current.discarded >= previous.discarded && current.local_pops >= previous.local_pops
+			&& current.global_pops >= previous.global_pops && current.steals >= previous.steals
+		previous = current
+		if current.submitted == stats_poll_leaves + 2 && current.executed == stats_poll_leaves
+			&& current.failed == 1 {
+			break
+		}
+		time.sleep(time.microsecond)
+	}
+	work.release.post()
+	scheduler.stop(.drain)!
+
+	assert monotonic
+	assert previous.running && !previous.closed && previous.steals > 0
+	assert previous.submitted == stats_poll_leaves + 2
+	assert previous.executed == stats_poll_leaves && previous.failed == 1
+	final := observer.stats()
+	assert final.worker_count == 2 && !final.running && final.closed
+	assert final.submitted == stats_poll_leaves + 2 && final.executed == stats_poll_leaves + 1
+	assert final.failed == 1 && final.discarded == 0 && final.global_pops == 2
+	assert final.local_pops + final.steals == stats_poll_leaves
+}
+
 fn noop_parent_cb(_ int, _ voidptr) {}
 
 fn test_join_group_parent_quota_uses_max_children() {
