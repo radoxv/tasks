@@ -518,6 +518,161 @@ fn test_byte_pipe_lifecycle_half_close_and_mid_wait_cancel() {
 	th.wait()
 }
 
+struct PipeWaitCall {
+	write bool
+mut:
+	pipe     BytePipe
+	ctx      bctx.Context
+	n        int
+	code     int
+	eof      bool
+	byte_val u8
+}
+
+fn run_pipe_wait_call(mut call PipeWaitCall) {
+	mut buf := []u8{len: 1, init: call.byte_val}
+	defer {
+		unsafe { buf.free() }
+	}
+	call.n = (if call.write {
+		if call.ctx.is_initialized() {
+			call.pipe.write_ctx(mut call.ctx, buf)
+		} else {
+			call.pipe.write(buf)
+		}
+	} else {
+		if call.ctx.is_initialized() {
+			call.pipe.read_ctx(mut call.ctx, mut buf)
+		} else {
+			call.pipe.read(mut buf)
+		}
+	}) or {
+		call.code = errors.code_of(err)
+		call.eof = is_eof(err)
+		errors.destroy_error(err)
+		return
+	}
+	call.byte_val = buf[0]
+}
+
+fn wait_for_pipe_queue(st &PipeState, write bool, want int) bool {
+	// Observe registration under the pipe lock, rather than assuming a sleep parks the thread.
+	deadline := time.sys_mono_now() + 5 * time.second
+	for time.sys_mono_now() < deadline {
+		st.mtx.lock()
+		mut waiter := if write { st.write_head } else { st.read_head }
+		mut n := 0
+		for waiter != unsafe { nil } {
+			n++
+			waiter = waiter.next
+		}
+		st.mtx.unlock()
+		if n == want {
+			return true
+		}
+		time.sleep(time.millisecond)
+	}
+	return false
+}
+
+fn test_byte_pipe_blocked_readers_receive_data_eof_or_closed() ! {
+	mut bg := bctx.background()
+	close_modes := [true, false]!
+	for half_close in close_modes {
+		mut p := new_byte_pipe(BytePipeConfig{ capacity: 2 })!
+		defer {
+			p.destroy()
+		}
+		mut native := &PipeWaitCall{ pipe: p.clone_handle()! }
+		mut cooperative := &PipeWaitCall{ pipe: p.clone_handle()!, ctx: bg }
+		mut src := [u8(17)]
+		defer {
+			native.pipe.destroy()
+			cooperative.pipe.destroy()
+			unsafe {
+				free(native)
+				free(cooperative)
+				src.free()
+			}
+		}
+		native_thread := spawn run_pipe_wait_call(mut native)
+		assert wait_for_pipe_queue(p.state, false, 1)
+		coop_thread := spawn run_pipe_wait_call(mut cooperative)
+		assert wait_for_pipe_queue(p.state, false, 2)
+		if half_close {
+			assert p.write(src)! == 1
+			native_thread.wait()
+			p.close_write()
+			coop_thread.wait()
+			assert native.n == 1 && native.code == 0 && native.byte_val == 17
+			assert cooperative.eof && cooperative.n == 0
+			assert !p.is_closed() && p.len() == 0
+			if _ := p.read(mut src) {
+				assert false, 'expected EOF after draining the half-closed pipe'
+			} else {
+				assert is_eof(err)
+				errors.destroy_error(err)
+			}
+		} else {
+			p.close()
+			native_thread.wait()
+			coop_thread.wait()
+			assert native.code == err_closed && cooperative.code == err_closed
+			assert native.n == 0 && cooperative.n == 0 && p.is_closed()
+		}
+		assert wait_for_pipe_queue(p.state, false, 0)
+	}
+}
+
+fn test_byte_pipe_cancel_middle_writer_without_losing_neighbors() ! {
+	mut p := new_byte_pipe(BytePipeConfig{ capacity: 1, zero_on_read: true })!
+	defer {
+		p.destroy()
+	}
+	mut bg := bctx.background()
+	ctx, mut cancel := bctx.with_cancel(mut bg, bctx.ContextOptions{
+		max_callbacks: 1
+		max_children:  1
+	})!
+	mut first := &PipeWaitCall{ write: true, pipe: p.clone_handle()!, byte_val: 21 }
+	mut middle := &PipeWaitCall{ write: true, pipe: p.clone_handle()!, ctx: ctx, byte_val: 22 }
+	mut last := &PipeWaitCall{ write: true, pipe: p.clone_handle()!, ctx: bg, byte_val: 23 }
+	mut buf := [u8(20)]
+	defer {
+		cancel.close()
+		middle.ctx.destroy()
+		first.pipe.destroy()
+		middle.pipe.destroy()
+		last.pipe.destroy()
+		unsafe {
+			free(first)
+			free(middle)
+			free(last)
+			buf.free()
+		}
+	}
+	assert p.write(buf)! == 1
+	t_first := spawn run_pipe_wait_call(mut first)
+	assert wait_for_pipe_queue(p.state, true, 1)
+	t_middle := spawn run_pipe_wait_call(mut middle)
+	assert wait_for_pipe_queue(p.state, true, 2)
+	t_last := spawn run_pipe_wait_call(mut last)
+	assert wait_for_pipe_queue(p.state, true, 3)
+	cancel.cancel()
+	t_middle.wait()
+	assert middle.code == err_canceled && middle.n == 0
+	assert wait_for_pipe_queue(p.state, true, 2)
+
+	assert p.read(mut buf)! == 1 && buf[0] == 20
+	t_first.wait()
+	assert first.n == 1 && first.code == 0
+	assert p.read(mut buf)! == 1 && buf[0] == 21
+	t_last.wait()
+	assert last.n == 1 && last.code == 0
+	assert p.read(mut buf)! == 1 && buf[0] == 23
+	assert p.len() == 0 && wait_for_pipe_queue(p.state, true, 0)
+}
+
 struct FailAfterNWriter {
 	allow_bytes int
 mut:

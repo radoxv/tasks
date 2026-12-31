@@ -944,6 +944,7 @@ fn test_join_group_edge_cases_and_stats_accounting() {
 		assert false
 	}
 	st := s.stats()
+	assert st.submitted == st.executed + st.failed + st.discarded
 	assert st.steals + st.local_pops + st.global_pops == st.executed + st.failed + st.discarded
 	assert st.local_pops + st.steals > 0
 
@@ -1031,6 +1032,8 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 		s_clone.destroy()
 	}
 	mut bg := bctx.background()
+	live := s.stats()
+	assert live.running && !live.closed && live.submitted == 0
 	mut observed_len := i64(-1)
 	s_clone.submit(mut bg, local_len_probe_work, voidptr(&observed_len)) or {
 		unsafe { err.free() }
@@ -1040,9 +1043,11 @@ fn test_scheduler_clone_handle_and_worker_local_len() {
 		unsafe { err.free() }
 		assert false
 	}
-	assert stdatomic.load_i64(&observed_len) >= 0
-	assert s.stats().local_pops >= 1
-	assert s.stats().executed >= 2
+	assert stdatomic.load_i64(&observed_len) == 1
+	st := s_clone.stats()
+	assert !st.running && st.closed && st.worker_count == 1
+	assert st.submitted == 2 && st.executed == 2 && st.failed == 0 && st.discarded == 0
+	assert st.local_pops == 1 && st.global_pops == 1 && st.steals == 0
 }
 
 fn noop_parent_cb(_ int, _ voidptr) {}

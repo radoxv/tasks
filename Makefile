@@ -39,7 +39,7 @@ coverage: vmod-shim
 	'$(V)' cover --json .build/cover/report.json .build/cover
 	@expected=(); for file in $(COVERAGE_FILES); do \
 		path=$$(realpath -e -- "$$file"); expected+=(--expect "$$path"); \
-	done; python3 tools/check_v_coverage.py .build/cover/report.json --fail-under 45 "$${expected[@]}"
+	done; python3 tools/check_v_coverage.py .build/cover/report.json --fail-under 60 "$${expected[@]}"
 
 fmt:
 	'$(V)' fmt -verify $(FMT_TARGETS)

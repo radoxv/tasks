@@ -4,7 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
-- Add a fail-closed Linux CI gate requiring 45% line coverage per instrumented library source file.
+- `tasks.workers.stealing`: isolate per-worker counters and deque indices on separate cache lines while preserving scheduler statistics.
+- Require 60% line coverage per instrumented library source file in Linux CI. Add regression tests for BytePipe waiters, Linux reactor I/O and teardown, and periodic scheduling failures and overflow.
 
 ## 0.5.1
 
