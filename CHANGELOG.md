@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Add a fail-closed Linux CI gate requiring 55% line coverage per instrumented library source file.
+
 ## 0.5.1
 
 - **Release verification:** build the worker startup DRIFT test helper from a clean checkout, including when the release workflow runs the suite directly.
