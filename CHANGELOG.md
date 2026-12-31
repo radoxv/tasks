@@ -4,6 +4,10 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.5.1
+
+- **Release verification:** build the worker startup DRIFT test helper from a clean checkout, including when the release workflow runs the suite directly.
+
 ## 0.5.0
 
 - Adopt the 96-rule `gc-none-v053` profile, pin DRIFT `0.19.0`, and use shared
